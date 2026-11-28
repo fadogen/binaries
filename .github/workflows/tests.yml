@@ -1,13 +1,17 @@
 name: Tests
 
+# main only receives up-to-date pull requests that passed this check (repository
+# ruleset), so a push to main would rerun an identical tree.
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   unit:

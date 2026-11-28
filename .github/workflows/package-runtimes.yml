@@ -55,9 +55,11 @@ on:
 permissions:
   contents: read
 
+# Publishing runs stay serialized. A new commit on a PR cancels the run it
+# supersedes.
 concurrency:
   group: package-runtimes-${{ inputs.php && 'php' || 'tools' }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
