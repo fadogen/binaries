@@ -9,6 +9,12 @@ publication path. Windows remains a vendor repackage; PHP remains a source build
 through static-php-cli. This migration changes how the services are manufactured,
 not how users obtain them.
 
+Windows vendors publish on their own schedule. The plan probes the vendor archive
+for the Homebrew version; when it is missing, the plan keeps the newest vendor
+release of the same major that exists, from the vendor's release list or the
+published catalogue, and reports the lag in the run summary. The next scheduled
+plan picks the Homebrew version up once the vendor publishes it.
+
 The removed implementation maintained service recipes, transitive dependency
 recipes, source patches, upstream recipe synchronization, duplicate bottle/source
 builders and tests of those obsolete paths. The remaining maintenance includes

@@ -20,7 +20,7 @@ from native_packages.planning import (
 )
 from native_packages.smoke import verify
 from native_packages.storage import Store
-from native_packages.vendor import build_windows, verify_windows
+from native_packages.vendor import VendorSources, build_windows, verify_windows
 
 CONFIG = Path(__file__).resolve().parent.parent / "config/services.json"
 
@@ -32,13 +32,15 @@ def load_metadata(folder):
     }
 
 
-def plan(args):
+def plan(args, *, sources=None):
     config = read_json(CONFIG)
     documents = None
     if args.api_directory:
         documents = {path.stem: read_json(path) for path in Path(args.api_directory).glob("*.json")}
     api = FormulaAPI(documents=documents)
-    packages, unavailable = [], []
+    sources = sources or VendorSources()
+    metadata = load_metadata(args.metadata)
+    packages, unavailable, lagging = [], [], []
     for service, majors in config["services"].items():
         if args.services and service not in args.services:
             continue
@@ -67,9 +69,23 @@ def plan(args):
                     formula=formula["name"],
                 )
                 try:
-                    package["components"] = (
-                        api.closure(formula["name"], target["tags"]) if target["engine"] == "homebrew" else []
-                    )
+                    if target["engine"] == "homebrew":
+                        package["components"] = api.closure(formula["name"], target["tags"])
+                    else:
+                        # The vendor may publish after Homebrew: keep its newest
+                        # existing archive of the major until it catches up.
+                        previous = (
+                            metadata.get(f"{target['os']}-{target['arch']}", {})
+                            .get(service, {})
+                            .get(major, {})
+                            .get("latest")
+                        )
+                        source = sources.resolve(service, major, package["version"], previous)
+                        if source["version"] != package["version"]:
+                            lagging.append(
+                                {"id": identity(package), "homebrew": package["version"], **source}
+                            )
+                        package.update(version=source.pop("version"), source=source, components=[])
                 except Unavailable as error:
                     unavailable.append({"id": identity(package), "reason": str(error)})
                     continue
@@ -94,11 +110,12 @@ def plan(args):
                     f"{service}-{package['version']}{revision}-{target['os']}-{target['arch']}.{suffix}"
                 )
                 packages.append(package)
-    selected = make_matrix(packages, load_metadata(args.metadata), force=args.force)
+    selected = make_matrix(packages, metadata, force=args.force)
     document = {
         "schema": 1,
         "packages": packages,
         "unavailable": unavailable,
+        "lagging": lagging,
         "selected": [row["id"] for row in selected],
     }
     write_json(args.output, document)
@@ -117,9 +134,19 @@ def plan(args):
             )
             for entry in unavailable:
                 summary.write(f"- Unavailable: {entry}\n")
+            for entry in lagging:
+                summary.write(
+                    f"- Vendor behind Homebrew {entry['homebrew']}: {entry['id']} uses {entry['url']}\n"
+                )
     print(
         json.dumps(
-            {"planned": len(packages), "selected": len(selected), "unavailable": unavailable}, indent=2
+            {
+                "planned": len(packages),
+                "selected": len(selected),
+                "unavailable": unavailable,
+                "lagging": lagging,
+            },
+            indent=2,
         )
     )
 

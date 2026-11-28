@@ -1,0 +1,133 @@
+"""Windows vendor archives resolve at plan time and may lag behind Homebrew."""
+
+import importlib.util
+import io
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[2] / ".github/scripts"
+sys.path.insert(0, str(SCRIPTS))
+from native_packages.common import read_json, write_json
+from native_packages.homebrew import Unavailable
+from native_packages.vendor import VendorSources, build_windows, vendor_source
+from test_planning import formula
+
+spec = importlib.util.spec_from_file_location("package_services", SCRIPTS / "package-services.py")
+cli = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cli)
+
+
+def sources(existing, releases=()):
+    return VendorSources(probe=lambda url: url in existing, releases=lambda service: list(releases))
+
+
+def url(service, version):
+    return vendor_source(service, version)[0]
+
+
+class VendorSourceTests(unittest.TestCase):
+    def test_mysql_series_directory_ignores_oracle_fourth_component(self):
+        self.assertEqual(
+            vendor_source("mysql", "8.4.13.1"),
+            (
+                "https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.13.1-winx64.zip",
+                "mysql-8.4.13.1-winx64",
+            ),
+        )
+        self.assertEqual(
+            url("mysql", "9.7.4"), "https://cdn.mysql.com/Downloads/MySQL-9.7/mysql-9.7.4-winx64.zip"
+        )
+
+    def test_homebrew_version_is_used_when_the_vendor_publishes_it(self):
+        resolver = sources({url("redis", "8.12.0")}, ["8.12.0", "8.10.3"])
+        self.assertEqual(resolver.resolve("redis", "8", "8.12.0", "8.10.3")["version"], "8.12.0")
+
+    def test_lagging_vendor_falls_back_to_its_newest_release_of_the_major(self):
+        releases = ["9.0.0", "8.10.3", "8.10.2", "7.4.1", "redis7.0"]
+        existing = {url("redis", version) for version in releases if version[0].isdigit()}
+        source = sources(existing, releases).resolve("redis", "8", "8.12.0", "8.10.2")
+        self.assertEqual(
+            source,
+            {
+                "version": "8.10.3",
+                "url": "https://github.com/zkteco-home/redis-windows/archive/refs/tags/8.10.3.zip",
+                "root": "redis-windows-8.10.3",
+            },
+        )
+
+    def test_published_version_serves_vendors_without_a_release_listing(self):
+        source = sources({url("mysql", "8.4.13")}).resolve("mysql", "8", "8.4.14", "8.4.13")
+        self.assertEqual(source["version"], "8.4.13")
+
+    def test_no_existing_archive_in_the_major_is_unavailable(self):
+        with self.assertRaisesRegex(Unavailable, "redis@8"):
+            sources({url("redis", "7.4.1")}, ["7.4.1"]).resolve("redis", "8", "8.12.0")
+
+    def test_build_refuses_a_source_that_does_not_match_the_version(self):
+        package = {
+            "id": "redis-8-windows-x86_64",
+            "service": "redis",
+            "version": "8.10.3",
+            "source": {"url": url("redis", "8.12.0"), "root": "redis-windows-8.12.0"},
+        }
+        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, "differs"):
+            build_windows(package, directory)
+
+
+class WindowsPlanTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        write_json(self.directory / "api/redis.json", formula("redis", "8.12.0"))
+        (self.directory / "metadata").mkdir()
+
+    def plan(self, resolver):
+        arguments = cli.parser().parse_args(
+            [
+                "plan",
+                "--output",
+                str(self.directory / "plan.json"),
+                "--metadata",
+                str(self.directory / "metadata"),
+                "--api-directory",
+                str(self.directory / "api"),
+                "--services",
+                "redis",
+                "--os",
+                "windows",
+            ]
+        )
+        with redirect_stdout(io.StringIO()):
+            cli.plan(arguments, sources=resolver)
+        return read_json(self.directory / "plan.json")
+
+    def test_lagging_vendor_keeps_the_published_archive_without_a_rebuild(self):
+        resolver = sources({url("redis", "8.10.3")}, ["8.10.3"])
+        document = self.plan(resolver)
+        [package] = document["packages"]
+        self.assertEqual(package["version"], "8.10.3")
+        self.assertEqual(package["formula"], "redis")
+        self.assertEqual(package["source"]["root"], "redis-windows-8.10.3")
+        self.assertTrue(package["filename"].startswith("redis-8.10.3-"))
+        self.assertEqual(document["lagging"][0]["homebrew"], "8.12.0")
+        self.assertEqual(document["unavailable"], [])
+        self.assertEqual(document["selected"], ["redis-8-windows-x86_64"])
+
+        write_json(
+            self.directory / "metadata/metadata-services-windows-x86_64.json",
+            {"redis": {"8": {"latest": "8.10.3", "deps": package["deps"]}}},
+        )
+        self.assertEqual(self.plan(resolver)["selected"], [])
+
+    def test_missing_vendor_major_is_reported_as_unavailable(self):
+        document = self.plan(sources(set()))
+        self.assertEqual(document["packages"], [])
+        self.assertEqual(document["unavailable"][0]["id"], "redis-8-windows-x86_64")
+
+
+if __name__ == "__main__":
+    unittest.main()
