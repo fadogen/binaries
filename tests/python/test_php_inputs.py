@@ -1,5 +1,7 @@
 """PHP builds must observe all source inputs and keep their exact planned release."""
 
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -8,12 +10,31 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
 from native_packages.common import write_json
 from runtime_packages.php import (
+    SPC_PATCH,
+    build_arguments,
     check_pinned_sources,
     download_arguments,
     download_environment,
     source_snapshot,
     supported_branches,
 )
+
+# Stands in for the SPC globals the patch script uses, so it runs without SPC.
+SPC_HARNESS = """<?php
+namespace SPC\\store { class FileSystem { public static function removeDir($d) {
+    foreach (new \\RecursiveIteratorIterator(new \\RecursiveDirectoryIterator($d,
+        \\FilesystemIterator::SKIP_DOTS), \\RecursiveIteratorIterator::CHILD_FIRST) as $f) {
+        $f->isDir() ? rmdir($f) : unlink($f);
+    }
+    return rmdir($d);
+} } }
+namespace {
+    const SOURCE_PATH = __DIR__;
+    function patch_point() { return $GLOBALS['argv'][1]; }
+    function logger() { return new class { public function info($m) {} }; }
+    require $GLOBALS['argv'][2];
+}
+"""
 
 
 class PhpInputTests(unittest.TestCase):
@@ -37,6 +58,30 @@ class PhpInputTests(unittest.TestCase):
         self.assertIn("--prefer-pre-built", arguments)
         self.assertIn("--without-suggestions", arguments)
         self.assertIn("--shallow-clone", arguments)
+
+    def test_php_build_runs_the_imap_patch_inside_spc(self):
+        package = {"extensions": ["imap", "curl"], "shared_extensions": ["xdebug"]}
+        arguments = build_arguments("/test/spc", package)
+        self.assertEqual(arguments[:3], ["/test/spc", "build", "imap,curl"])
+        self.assertIn(f"--with-added-patch={SPC_PATCH.resolve()}", arguments)
+        self.assertTrue(SPC_PATCH.is_file())
+
+    @unittest.skipUnless(shutil.which("php"), "PHP CLI unavailable")
+    def test_imap_patch_removes_only_a_stub_left_by_php_84(self):
+        def run(point, files):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                for name in files:
+                    (root / "php-src/ext/imap" / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / "php-src/ext/imap" / name).write_text("")
+                (root / "harness.php").write_text(SPC_HARNESS)
+                subprocess.run(["php", root / "harness.php", point, SPC_PATCH], check=True)
+                return (root / "php-src/ext/imap").is_dir()
+
+        stub = ["tests/oom_imap_mime_header_decode.phpt"]
+        self.assertFalse(run("before-exts-extract", stub))
+        self.assertTrue(run("after-php-extract", stub))
+        self.assertTrue(run("before-exts-extract", ["config.m4", "php_imap.c"]))
 
     def test_spc_downloads_give_up_on_unreachable_hosts_before_the_step_timeout(self):
         with tempfile.TemporaryDirectory() as configuration:

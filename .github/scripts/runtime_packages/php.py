@@ -27,6 +27,9 @@ HOST_ELF = {"libcrypt.so.1": ("libxcrypt", Path("/usr/share/doc/libcrypt1/copyri
 # also takes pre-releases, while Windows packages use the stable PECL release.
 PINNED_SOURCES = ["php-src", "xdebug"]
 
+# Runs inside SPC's build so PECL imap is extracted where PHP 8.4+ left a stub.
+SPC_PATCH = Path(__file__).parent / "spc_imap_patch.php"
+
 
 def php_packager_digest():
     folder = Path(__file__).parent
@@ -35,6 +38,7 @@ def php_packager_digest():
             name: file_digest(path)
             for name, path in {
                 "php.py": folder / "php.py",
+                "spc_imap_patch.php": SPC_PATCH,
                 "archive.py": folder.parent / "native_packages/archive.py",
                 "download.py": folder.parent / "native_packages/download.py",
                 "common.py": folder.parent / "native_packages/common.py",
@@ -261,6 +265,18 @@ def check_pinned_sources(package, sources):
             raise ValueError(f"Downloaded {item['name']} differs from its planned checksum")
 
 
+def build_arguments(spc, package):
+    return [
+        str(spc),
+        "build",
+        ",".join(package["extensions"]),
+        "--build-cli",
+        "--build-fpm",
+        "--build-shared=" + ",".join(package["shared_extensions"]),
+        f"--with-added-patch={SPC_PATCH.resolve()}",
+    ]
+
+
 def bundle_host_libraries(root):
     needed = set()
     for path in binary_files(root, {b"\x7fELF"}):
@@ -288,19 +304,7 @@ def build_native(package, workspace, output, *, signing_identity="-", keychain=N
     if os.environ.get("GITHUB_ACTIONS") == "true":
         doctor.append("--auto-fix")
     subprocess.run(doctor, cwd=workspace, env=env, check=True)
-    subprocess.run(
-        [
-            spc,
-            "build",
-            ",".join(package["extensions"]),
-            "--build-cli",
-            "--build-fpm",
-            "--build-shared=" + ",".join(package["shared_extensions"]),
-        ],
-        cwd=workspace,
-        env=env,
-        check=True,
-    )
+    subprocess.run(build_arguments(spc, package), cwd=workspace, env=env, check=True)
     subprocess.run(
         [
             spc,
