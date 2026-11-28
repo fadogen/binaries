@@ -11,3 +11,8 @@ updates:
     # A release is adopted only once it is a week old.
     cooldown:
       default-days: 7
+    # Every action change reruns the full packaging qualification, so all
+    # updates share one pull request and one run.
+    groups:
+      actions:
+        patterns: ['*']
