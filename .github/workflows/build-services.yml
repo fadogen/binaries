@@ -56,7 +56,7 @@ jobs:
       should-build: ${{ steps.plan.outputs.should-build }}
       publish: ${{ steps.mode.outputs.publish }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: ./.github/actions/setup-uv
       - id: mode
         env:
@@ -90,7 +90,7 @@ jobs:
           # the Unix engines replaced here. Windows retains a structural gate.
           [[ "$EVENT" != pull_request ]] || args+=(--native-only)
           uv run --locked --no-dev python .github/scripts/package-services.py plan "${args[@]}"
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: package-plan
           overwrite: true
@@ -112,9 +112,9 @@ jobs:
       max-parallel: 6
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: ./.github/actions/setup-uv
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: package-plan
       - name: Install ELF packaging tools
@@ -154,7 +154,7 @@ jobs:
         run: uv run --locked --no-dev python .github/scripts/package-services.py verify --plan package-plan.json --id "$PACKAGE_ID" --output dist
       - name: Attest the verified archive
         if: needs.plan.outputs.publish == 'true'
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ steps.verify.outputs.archive }}
       - name: Publish this successful archive
@@ -169,14 +169,14 @@ jobs:
         run: uv run --locked --no-dev python .github/scripts/package-services.py publish-archive --plan package-plan.json --id "$PACKAGE_ID" --output dist
       - name: Record a published success for metadata merging
         if: needs.plan.outputs.publish == 'true'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: published-${{ github.run_attempt }}-${{ matrix.id }}
           path: dist/${{ matrix.id }}.json
           retention-days: 7
       - name: Preserve qualification evidence
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: proof-${{ github.run_attempt }}-${{ matrix.id }}
           path: |
@@ -195,12 +195,12 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: ./.github/actions/setup-uv
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: package-plan
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         if: needs.plan.outputs.should-build == 'true'
         with:
           pattern: published-${{ github.run_attempt }}-*
@@ -223,9 +223,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: ./.github/actions/setup-uv
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: package-plan
       - name: Require an available source for every requested target
