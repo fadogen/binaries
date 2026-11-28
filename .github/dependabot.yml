@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # Actions are pinned to commit SHAs; Dependabot moves the pin and its version
+  # comment. Composite actions under .github/actions are listed explicitly.
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    # A release is adopted only once it is a week old.
+    cooldown:
+      default-days: 7
