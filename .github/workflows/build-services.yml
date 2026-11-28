@@ -91,7 +91,7 @@ jobs:
           # the Unix engines replaced here. Windows retains a structural gate.
           [[ "$EVENT" != pull_request ]] || args+=(--native-only)
           uv run --locked --no-dev python .github/scripts/package-services.py plan "${args[@]}"
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-plan
           overwrite: true
@@ -170,14 +170,14 @@ jobs:
         run: uv run --locked --no-dev python .github/scripts/package-services.py publish-archive --plan package-plan.json --id "$PACKAGE_ID" --output dist
       - name: Record a published success for metadata merging
         if: needs.plan.outputs.publish == 'true'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: published-${{ github.run_attempt }}-${{ matrix.id }}
           path: dist/${{ matrix.id }}.json
           retention-days: 7
       - name: Preserve qualification evidence
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: proof-${{ github.run_attempt }}-${{ matrix.id }}
           path: |
