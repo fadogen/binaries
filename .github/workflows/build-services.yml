@@ -42,10 +42,11 @@ permissions:
   contents: read
 
 # Production runs serialize planning, archive uploads and metadata merging.
-# A PR has its own group and never receives publishing credentials.
+# A PR has its own group and never receives publishing credentials; a new
+# commit on the PR cancels the run it supersedes.
 concurrency:
   group: services-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   plan:
