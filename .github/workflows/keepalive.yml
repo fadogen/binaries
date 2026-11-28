@@ -1,0 +1,33 @@
+name: Keep Scheduled Workflows Enabled
+
+# GitHub disables scheduled workflows in a public repository after 60 days
+# without repository activity. Upstream sync never commits, so re-enable the
+# repository's workflows through the API instead. Manually disabled workflows
+# are left alone.
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Re-enable active and inactivity-disabled workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          gh api --paginate "repos/$REPOSITORY/actions/workflows" \
+            --jq '.workflows[]
+              | select(.path | startswith(".github/workflows/"))
+              | select(.state == "active" or .state == "disabled_inactivity")
+              | "\(.id) \(.path)"' |
+          while read -r id path; do
+            gh api --method PUT "repos/$REPOSITORY/actions/workflows/$id/enable"
+            echo "Enabled $path"
+          done
