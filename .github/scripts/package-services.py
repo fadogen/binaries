@@ -147,7 +147,7 @@ def plan(args, *, sources=None, today=None):
                 if entry["retired"]:
                     summary.write(
                         f"- Retired upstream, archives kept: {entry['service']}@{entry['major']} "
-                        f"ended {entry['endOfLife']}\n"
+                        f"disabled {entry['disableDate']}\n"
                     )
             for entry in lagging:
                 summary.write(

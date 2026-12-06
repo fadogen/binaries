@@ -1,4 +1,4 @@
-"""Date the end of upstream support of each configured major and report retirements once."""
+"""Date how Homebrew retires each configured major and report retirements once."""
 
 import json
 import re
@@ -6,68 +6,85 @@ import subprocess
 from copy import deepcopy
 from datetime import date
 
-from .homebrew import end_of_life
+from .homebrew import homebrew_date
 
 LABEL = "end-of-life"
+RECORD = ["latest", "sha256", "filename", "deps"]
+DATES = ["deprecationDate", "disableDate"]
+
+
+def iso(day):
+    return day.isoformat() if day else None
 
 
 def maintained(service, major, formula):
-    """A major Homebrew still maintains, with the support end it announces, if any."""
-    ends = end_of_life(formula)
+    """A major Homebrew still maintains, with the deprecation and disable dates it announces."""
     return {
         "service": service,
         "major": major,
         "formula": formula["name"],
-        "endOfLife": ends.isoformat() if ends else None,
+        "deprecationDate": iso(homebrew_date(formula, "deprecation_date")),
+        "disableDate": iso(homebrew_date(formula, "disable_date")),
         "retired": False,
         "reason": None,
     }
 
 
-def published_ends(metadata, service, major):
-    """Support ends already published for the major, on any platform catalogue."""
-    ends = []
+def published_dates(metadata, service, major):
+    """The earliest of each lifecycle date already published for the major, on any platform."""
+    found = {}
     for catalogue in metadata.values():
         versions = catalogue.get(service, {}) if isinstance(catalogue, dict) else {}
         entry = versions.get(major) if isinstance(versions, dict) else None
-        if isinstance(entry, dict) and entry.get("endOfLife"):
-            ends.append(date.fromisoformat(entry["endOfLife"]))
-    return ends
+        if not isinstance(entry, dict):
+            continue
+        for field in DATES:
+            if entry.get(field):
+                day = date.fromisoformat(entry[field])
+                found[field] = min(found.get(field, day), day)
+    return found
 
 
 def retired(error, metadata, today):
-    """A major Homebrew stopped maintaining, ended on the earliest date known.
+    """A major Homebrew stopped maintaining, disabled no later than today.
 
-    Homebrew's own date comes first. A formula already removed from Homebrew
-    keeps the date its archives were published with, and a retirement nobody
-    dated ends on the day it is observed. Never later than today.
+    Homebrew's own dates come first. A formula Homebrew has since deleted
+    keeps the dates its archives were published with, and a retirement
+    nobody dated is disabled on the day it is observed, then keeps that day.
     """
-    ends = [today, *published_ends(metadata, error.service, error.major)]
-    if error.end_of_life:
-        ends.append(error.end_of_life)
+    published = published_dates(metadata, error.service, error.major)
+    disabled = next(
+        day for day in [error.disable_date, published.get("disableDate"), today] if day and day <= today
+    )
     return {
         "service": error.service,
         "major": error.major,
         "formula": error.formula,
-        "endOfLife": min(ends).isoformat(),
+        "deprecationDate": iso(error.deprecation_date or published.get("deprecationDate")),
+        "disableDate": iso(disabled),
         "retired": True,
         "reason": error.reason,
     }
 
 
 def apply_lifecycle(metadata, lifecycle):
-    """Stamp every published entry of a planned major with its support end.
+    """Rewrite every published entry of a planned major with its lifecycle dates.
 
-    Entries of majors outside the plan, such as a run filtered by service,
-    keep the date they were published with.
+    A planned entry keeps only the archive record and the dates, so the
+    catalogue schema follows the plan. Entries of majors outside the plan,
+    such as a run filtered by service, keep what they were published with.
     """
-    ends = {(row["service"], row["major"]): row["endOfLife"] for row in lifecycle}
+    rows = {(row["service"], row["major"]): row for row in lifecycle}
     stamped = deepcopy(metadata)
     for catalogue in stamped.values():
         for service, versions in catalogue.items():
             for major, entry in versions.items():
-                if (service, major) in ends:
-                    entry["endOfLife"] = ends[(service, major)]
+                row = rows.get((service, major))
+                if row:
+                    versions[major] = {
+                        **{key: entry[key] for key in RECORD if key in entry},
+                        **{field: row[field] for field in DATES},
+                    }
     return stamped
 
 
@@ -87,9 +104,10 @@ def issue_body(row):
             f"Homebrew no longer maintains {service} {major}. {cause}",
             "The daily packaging run stopped rebuilding this major and does not report it as a failure. "
             "Every archive already published stays served, frozen at its last version, and its "
-            f'catalogue entry carries `"endOfLife": "{row["endOfLife"]}"`. Fadogen reads that date: '
-            "it no longer offers the major for a new installation, marks existing installations as "
-            "end of life, and can still install it for a project whose data needs that major.",
+            f'catalogue entry carries `"disableDate": "{row["disableDate"]}"`, the day it stopped '
+            "receiving updates. Fadogen reads that date: it no longer offers the major for a new "
+            "installation, marks existing installations as end of life, and can still install it for "
+            "a project whose data needs that major.",
             f'Nothing else is required. To withdraw the archives, remove `"{major}"` from `{service}` '
             "in `.github/config/services.json`: the next run deletes them. This issue is opened once "
             "and closing it does not bring it back.",

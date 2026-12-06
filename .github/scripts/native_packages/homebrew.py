@@ -24,20 +24,22 @@ class Retired(Exception):
     def __init__(self, service, major, last=None):
         self.service, self.major = service, major
         self.formula = last["name"] if last else None
-        self.end_of_life = end_of_life(last) if last else None
+        self.deprecation_date = homebrew_date(last, "deprecation_date") if last else None
+        self.disable_date = homebrew_date(last, "disable_date") if last else None
         self.reason = (last.get("disable_reason") or last.get("deprecation_reason")) if last else None
         super().__init__(f"Homebrew no longer maintains {service}@{major}")
 
 
-def end_of_life(document):
-    """The date Homebrew deprecates the formula, announcing that upstream support ends.
+def homebrew_date(document, field):
+    """A lifecycle date of a formula, as Homebrew means it.
 
-    A formula disabled without a deprecation date ends on its disable date.
+    `deprecation_date` starts a warning period: Homebrew advises against the
+    formula from that day, sometimes a year before upstream support ends.
+    `disable_date` is the day Homebrew stops building and installing it, so
+    the day a repackaged archive stops receiving updates. Neither is the
+    upstream end of support.
     """
-    for field in ["deprecation_date", "disable_date"]:
-        if document.get(field):
-            return date.fromisoformat(document[field])
-    return None
+    return date.fromisoformat(document[field]) if document.get(field) else None
 
 
 def version_key(version):
