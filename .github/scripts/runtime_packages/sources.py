@@ -71,6 +71,18 @@ def windows_php_source(document, major):
     }
 
 
+def identifies_bytes(url, etag):
+    """Whether a 304 answer to this ETag proves that the cached bytes are still current."""
+    if not etag or etag.startswith("W/"):
+        # A weak validator promises equivalent content, not the same bytes.
+        return False
+    parsed = urlparse(url)
+    # A GitHub archive keeps the ETag of its commit, while its top-level directory follows the
+    # repository's current name: a rename or a transfer changes the bytes under the same ETag.
+    archive = parsed.hostname == "api.github.com" and re.search(r"/(?:tarball|zipball)/", parsed.path)
+    return not (archive or parsed.hostname == "codeload.github.com")
+
+
 class SourceCache:
     """Conditional HTTP cache whose stored bytes are rehashed before reuse."""
 
@@ -88,11 +100,8 @@ class SourceCache:
         content = self.directory / f"{checksum}.tar.gz" if re.fullmatch(r"[a-f0-9]{64}", checksum) else None
         valid = content is not None and content.is_file() and checksum == file_digest(content)
         headers = {}
-        etag = previous.get("etag")
-        # Only a strong validator promises the same bytes. A weak one, such as the W/ ETag of
-        # a GitHub archive, survives a repository rename that changes the archive's prefix.
-        if valid and etag and not etag.startswith("W/"):
-            headers["If-None-Match"] = etag
+        if valid and identifies_bytes(url, previous.get("etag")):
+            headers["If-None-Match"] = previous["etag"]
 
         def download():
             temporary = index.with_suffix(".part")
