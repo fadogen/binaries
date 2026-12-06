@@ -159,13 +159,15 @@ jobs:
         if: steps.prepare.outputs.should-build == 'true'
         env:
           PACKAGE_ID: ${{ matrix.id }}
-          TARGET_OS: ${{ matrix.os }}
+          # Not TARGET_OS: make-based builds such as lz4's read that name and
+          # would take this lowercase value for the system they target.
+          PACKAGE_OS: ${{ matrix.os }}
           PUBLISH: ${{ needs.plan.outputs.publish }}
           SIGNING_IDENTITY: ${{ needs.plan.outputs.publish == 'true' && secrets.SIGNING_IDENTITY || '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           args=(--id "$PACKAGE_ID")
-          if [[ "$TARGET_OS" == darwin && "$PUBLISH" == true ]]; then
+          if [[ "$PACKAGE_OS" == darwin && "$PUBLISH" == true ]]; then
             : "${SIGNING_IDENTITY:?Missing Developer ID signing identity}"
             args+=(--signing-identity "$SIGNING_IDENTITY" --keychain "$SIGNING_KEYCHAIN")
           fi

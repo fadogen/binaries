@@ -56,6 +56,10 @@ publication jobs also share one concurrency group, described with the
   distribution since then and can load shared extensions. Its executables may need
   only the C runtime libraries of the system allowlist; any other dynamic library
   fails the build.
+  Each package ships the license texts of PHP and every artifact linked into it.
+  SPC 3.0.0 skips the texts it bundles itself, so the plan also pins SPC's source
+  archive at the same tag, and the build copies those texts from it. An artifact
+  left without a license text fails the build.
 - Windows PHP keeps the official NTS x64 ZIP. The manifest determines its compiler
   ABI; Xdebug and Redis versions and bytes are included in the fingerprint.
 - All macOS packaging targets ARM64 on macOS 26 runners. Linux uses Ubuntu 24.04

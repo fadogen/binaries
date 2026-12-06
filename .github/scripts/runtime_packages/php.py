@@ -1,5 +1,6 @@
 """Compile PHP from frozen sources, reusing SPC's upstream dependency recipes."""
 
+import glob
 import hashlib
 import json
 import os
@@ -32,6 +33,11 @@ HOST_TOOLS = {"pkg-config", "zig"}
 # Zig links Linux PHP against glibc 2.17 symbols, so the archive runs on any
 # glibc distribution since then and can still load shared extensions.
 LINUX_TARGET = "native-native-gnu.2.17"
+
+# SPC's source at its release tag. It carries the license texts SPC ships for
+# libraries whose archives lack one.
+SPC_SOURCE = "https://github.com/crazywhalecc/static-php-cli/archive/refs/tags/{version}.tar.gz"
+BUNDLED_LICENSES = re.compile(r"[A-Za-z0-9][^/]*/src/globals/licenses/([A-Za-z0-9][A-Za-z0-9._-]*\.txt)")
 
 TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_USER"}
 
@@ -85,6 +91,12 @@ def php_plan(config, targets, cache):
     windows = get_json("https://windows.php.net/downloads/releases/releases.json")
     cache = SourceCache(cache)
     xdebug, redis = latest_pecl("xdebug"), latest_pecl("redis")
+    spc_version = config["spc"]["version"]
+    spc_source = {
+        "name": "spc-source",
+        "version": spc_version,
+        **cache.source(SPC_SOURCE.format(version=spc_version)),
+    }
     packages = []
     for major in branches:
         release = get_json(f"https://www.php.net/releases/index.php?json&version={major}")
@@ -139,7 +151,8 @@ def php_plan(config, targets, cache):
                         "sha256": source["sha256"],
                     },
                     {"name": "xdebug", "version": xdebug, **cache.source(xdebug_url)},
-                    {"name": "spc", "version": config["spc"]["version"], **tool},
+                    {"name": "spc", "version": spc_version, **tool},
+                    spc_source,
                     {
                         "name": "recipe",
                         "sha256": digest(
@@ -357,6 +370,10 @@ def prepare(package, workspace, cache):
         if tar.getnames() != ["spc"]:
             raise ValueError("SPC release archive has an unexpected layout")
         tar.extractall(workspace, filter="data")
+    source = next(row for row in package["components"] if row["name"] == "spc-source")
+    extract_bundled_licenses(
+        Downloader(cache).fetch(source["url"], source["sha256"]), workspace / "spc-licenses"
+    )
     spc = workspace / "spc"
     if not re.search(rf"(?<![\w.]){re.escape(tool['version'])}(?![\w.])", run([spc, "--version"])):
         raise ValueError("SPC version differs from its pinned release")
@@ -376,6 +393,45 @@ def prepare(package, workspace, cache):
     sources = source_snapshot(workspace / "downloads")
     check_pinned_sources(package, sources)
     return resolved_package(package, sources)
+
+
+def extract_bundled_licenses(archive, destination):
+    if destination.exists():
+        shutil.rmtree(destination)
+    destination.mkdir(parents=True)
+    with tarfile.open(archive) as tar:
+        for member in tar.getmembers():
+            match = BUNDLED_LICENSES.fullmatch(member.name)
+            if match and member.isfile():
+                (destination / match.group(1)).write_bytes(tar.extractfile(member).read())
+    if not any(destination.iterdir()):
+        raise ValueError("SPC source carries no bundled license text")
+
+
+def complete_licenses(spc, workspace, env):
+    """Add the license texts SPC bundles and refuse an artifact left without one.
+
+    SPC 3.0.0 resolves a bundled text, declared as `@/name.txt`, to a path inside
+    its phar that it then treats as relative, so it skips the text with a warning.
+    """
+    directory = workspace / "buildroot/license"
+    artifacts = read_json(directory / "SUMMARY.json").get("artifacts")
+    if not isinstance(artifacts, dict) or not artifacts:
+        raise ValueError("SPC dumped no license summary")
+    for name in sorted(artifacts):
+        if any(directory.glob(f"{glob.escape(name)}_LICENSE*.txt")):
+            continue
+        metadata = declared_artifacts(spc, [name], workspace, env)[name].get("metadata") or {}
+        files = metadata.get("license-files") or []
+        files = [files] if isinstance(files, str) else files
+        for index, declared in enumerate(files):
+            bundled = workspace / "spc-licenses" / declared.removeprefix("@/")
+            if not declared.startswith("@/") or not bundled.is_file():
+                raise ValueError(f"SPC found no license text {declared} for {name}")
+            suffix = "" if len(files) == 1 else f"_{index}"
+            shutil.copyfile(bundled, directory / f"{name}_LICENSE{suffix}.txt")
+        if not files:
+            raise ValueError(f"SPC declares no license text for {name}")
 
 
 def check_pinned_sources(package, sources):
@@ -421,6 +477,7 @@ def build_native(package, workspace, output, *, signing_identity="-", keychain=N
     env = environment(package, github_token=False)
     subprocess.run(build_arguments(spc, package), cwd=workspace, env=env, check=True)
     subprocess.run(license_arguments(spc, package), cwd=workspace, env=env, check=True)
+    complete_licenses(spc, workspace, env)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         root = Path(temporary)
