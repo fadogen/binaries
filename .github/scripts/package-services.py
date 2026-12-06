@@ -5,17 +5,18 @@ import argparse
 import json
 import os
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 from native_packages.build import build, packager_digest
 from native_packages.common import digest, file_digest, read_json, write_json
-from native_packages.homebrew import FormulaAPI, Unavailable
+from native_packages.homebrew import FormulaAPI, Retired, Unavailable
+from native_packages.lifecycle import IssueTracker, maintained, report_retired, retired
 from native_packages.planning import (
     fingerprint,
     identity,
     make_matrix,
-    merge_results,
-    prune_metadata,
+    reconcile_catalogue,
     validate_receipt,
 )
 from native_packages.smoke import verify
@@ -32,15 +33,16 @@ def load_metadata(folder):
     }
 
 
-def plan(args, *, sources=None):
+def plan(args, *, sources=None, today=None):
     config = read_json(CONFIG)
+    today = today or datetime.now(UTC).date()
     documents = None
     if args.api_directory:
         documents = {path.stem: read_json(path) for path in Path(args.api_directory).glob("*.json")}
     api = FormulaAPI(documents=documents)
     sources = sources or VendorSources()
     metadata = load_metadata(args.metadata)
-    packages, unavailable, lagging = [], [], []
+    packages, unavailable, lagging, lifecycle = [], [], [], []
     for service, majors in config["services"].items():
         if args.services and service not in args.services:
             continue
@@ -48,10 +50,16 @@ def plan(args, *, sources=None):
             if args.majors and major not in args.majors:
                 continue
             try:
-                formula = api.resolve(service, major)
+                formula = api.resolve(service, major, majors)
+            except Retired as error:
+                # Nothing is rebuilt: the published archives stay served and
+                # publication stamps them with the support end recorded here.
+                lifecycle.append(retired(error, metadata, today))
+                continue
             except Unavailable as error:
                 unavailable.append({"service": service, "major": major, "reason": str(error)})
                 continue
+            lifecycle.append(maintained(service, major, formula))
             for target in config["targets"]:
                 if args.native_only and target["engine"] != "homebrew":
                     continue
@@ -112,10 +120,11 @@ def plan(args, *, sources=None):
                 packages.append(package)
     selected = make_matrix(packages, metadata, force=args.force)
     document = {
-        "schema": 1,
+        "schema": 2,
         "packages": packages,
         "unavailable": unavailable,
         "lagging": lagging,
+        "lifecycle": lifecycle,
         "selected": [row["id"] for row in selected],
     }
     write_json(args.output, document)
@@ -134,6 +143,12 @@ def plan(args, *, sources=None):
             )
             for entry in unavailable:
                 summary.write(f"- Unavailable: {entry}\n")
+            for entry in lifecycle:
+                if entry["retired"]:
+                    summary.write(
+                        f"- Retired upstream, archives kept: {entry['service']}@{entry['major']} "
+                        f"ended {entry['endOfLife']}\n"
+                    )
             for entry in lagging:
                 summary.write(
                     f"- Vendor behind Homebrew {entry['homebrew']}: {entry['id']} uses {entry['url']}\n"
@@ -145,6 +160,7 @@ def plan(args, *, sources=None):
                 "selected": len(selected),
                 "unavailable": unavailable,
                 "lagging": lagging,
+                "retired": [entry for entry in lifecycle if entry["retired"]],
             },
             indent=2,
         )
@@ -196,10 +212,7 @@ def verify_command(args):
 def update_metadata(args):
     """Write a local preview; publication always reads a fresh remote catalogue."""
     before = load_metadata(args.metadata)
-    after = prune_metadata(
-        merge_results(before, read_receipts(args.receipts), read_json(args.plan)["packages"]),
-        read_json(CONFIG),
-    )
+    after = reconcile_catalogue(before, read_receipts(args.receipts), read_json(args.plan), read_json(CONFIG))
     for target in before.keys() - after.keys():
         (Path(args.metadata) / f"metadata-services-{target}.json").unlink()
     for target, metadata in after.items():
@@ -215,14 +228,21 @@ def read_receipts(directory):
 
 
 def publish_metadata(args):
-    report = store().reconcile_metadata(
-        read_json(CONFIG), read_json(args.plan)["packages"], read_receipts(args.receipts)
-    )
+    report = store().reconcile_metadata(read_json(CONFIG), read_json(args.plan), read_receipts(args.receipts))
     print(json.dumps(report, indent=2))
 
 
 def store():
     return Store(os.environ.get("R2_BUCKET_NAME"), os.environ.get("R2_ENDPOINT"))
+
+
+def tracker(repository):
+    return IssueTracker(repository)
+
+
+def report_retired_command(args):
+    opened = report_retired(read_json(args.plan)["lifecycle"], tracker(args.repository))
+    print(json.dumps({"opened": opened}, indent=2))
 
 
 def fetch_metadata(args):
@@ -283,6 +303,12 @@ def parser():
     publish.add_argument("--plan", required=True)
     publish.add_argument("--receipts", required=True)
     publish.set_defaults(handler=publish_metadata)
+    report = commands.add_parser(
+        "report-retired", help="Open one GitHub issue per major that Homebrew no longer maintains"
+    )
+    report.add_argument("--plan", required=True)
+    report.add_argument("--repository", required=True)
+    report.set_defaults(handler=report_retired_command)
     return result
 
 

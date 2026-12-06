@@ -218,6 +218,30 @@ jobs:
           mkdir -p receipts
           uv run --locked --no-dev python .github/scripts/package-services.py publish-metadata --plan package-plan.json --receipts receipts
 
+  retired:
+    name: Report majors Homebrew no longer maintains
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-uv
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-plan
+      # A retired major is not a failure: publication keeps its archives and
+      # stamps them with their end of life. One issue tells the maintainer,
+      # once, that the major can be withdrawn from services.json.
+      - name: Open one issue per newly retired major
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: uv run --locked --no-dev python .github/scripts/package-services.py report-retired --plan package-plan.json --repository "$REPOSITORY"
+
   catalogue:
     name: Report missing upstream targets
     needs: plan
@@ -229,6 +253,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: package-plan
+      # Retired majors are in plan['lifecycle'], not here: only a target that
+      # should exist and does not, such as a missing bottle, fails this job.
       - name: Require an available source for every requested target
         run: |
           uv run --locked --no-dev python - <<'PYTHON'

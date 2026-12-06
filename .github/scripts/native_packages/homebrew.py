@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import date
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -13,10 +14,44 @@ class Unavailable(ValueError):
     """An upstream formula or target bottle is not published."""
 
 
+class Retired(Exception):
+    """Homebrew no longer maintains any formula serving a configured major.
+
+    Deliberately not an Unavailable: a retired major is an expected lifecycle
+    event that the plan must record, never a missing target to report.
+    """
+
+    def __init__(self, service, major, last=None):
+        self.service, self.major = service, major
+        self.formula = last["name"] if last else None
+        self.end_of_life = end_of_life(last) if last else None
+        self.reason = (last.get("disable_reason") or last.get("deprecation_reason")) if last else None
+        super().__init__(f"Homebrew no longer maintains {service}@{major}")
+
+
+def end_of_life(document):
+    """The date Homebrew deprecates the formula, announcing that upstream support ends.
+
+    A formula disabled without a deprecation date ends on its disable date.
+    """
+    for field in ["deprecation_date", "disable_date"]:
+        if document.get(field):
+            return date.fromisoformat(document[field])
+    return None
+
+
 def version_key(version):
     if not re.fullmatch(r"\d+(?:\.\d+)*", version):
         raise Unavailable(f"Not a stable numeric release: {version}")
     return tuple(int(part) for part in version.split("."))
+
+
+def release_key(document):
+    return version_key(document["versions"]["stable"])
+
+
+def major_of(document):
+    return document["versions"]["stable"].split(".")[0]
 
 
 def runtime_dependencies(document, tag):
@@ -42,6 +77,7 @@ def select_bottle(document, tags):
 class FormulaAPI:
     def __init__(self, *, documents=None, base="https://formulae.brew.sh/api/formula"):
         self.documents = dict(documents or {})
+        self.missing = set()
         self.offline = documents is not None
         self.base = base.rstrip("/")
 
@@ -49,7 +85,7 @@ class FormulaAPI:
         if not re.fullmatch(r"[a-z0-9][a-z0-9@+._-]*", name):
             raise ValueError(f"Invalid formula name: {name}")
         if name not in self.documents:
-            if self.offline:
+            if self.offline or name in self.missing:
                 raise Unavailable(f"Unknown formula: {name}")
             request = Request(
                 f"{self.base}/{quote(name, safe='@')}.json", headers={"User-Agent": "Fadogen-Binaries"}
@@ -63,29 +99,55 @@ class FormulaAPI:
                 self.documents[name] = retry_network(download)
             except HTTPError as error:
                 if error.code == 404:
+                    self.missing.add(name)
                     raise Unavailable(f"Unknown formula: {name}") from error
                 raise
         return self.documents[name]
 
-    def resolve(self, service, major):
-        candidates = {service, f"{service}@{major}"}
-        try:
-            candidates.update(self.get(service).get("versioned_formulae", []))
-        except Unavailable:
-            pass
-        matching = []
-        for name in sorted(candidates):
+    def family(self, service, majors):
+        """Every published formula with a stable numeric release, reachable from the configured majors.
+
+        An unversioned formula may not exist, as for PostgreSQL, so each
+        configured versioned formula also contributes the siblings it lists.
+        """
+        seeds = [service, *(f"{service}@{major}" for major in sorted(majors))]
+        names = set(seeds)
+        for name in seeds:
             try:
-                document = self.get(name)
-                version = document["versions"]["stable"]
-                if document.get("disabled") or version.split(".")[0] != major:
-                    continue
-                matching.append((version_key(version), document))
+                names.update(self.get(name).get("versioned_formulae", []))
             except Unavailable:
                 continue
-        if not matching:
-            raise Unavailable(f"No maintained formula serves {service}@{major}")
-        return max(matching, key=lambda item: item[0])[1]
+        documents = []
+        for name in sorted(names):
+            try:
+                document = self.get(name)
+                version_key(document["versions"]["stable"])
+            except Unavailable:
+                continue
+            documents.append(document)
+        return documents
+
+    def resolve(self, service, major, majors=()):
+        """Return the newest maintained formula serving the major.
+
+        Raises Retired when Homebrew stopped maintaining the major: every
+        formula serving it is disabled, or none is left while a newer major is
+        maintained. Raises Unavailable when nothing serves the major and nothing
+        newer is maintained, an unreleased major or a configuration error.
+        """
+        documents = self.family(service, {major, *majors})
+        serving = [document for document in documents if major_of(document) == major]
+        maintained = [document for document in serving if not document.get("disabled")]
+        if maintained:
+            return max(maintained, key=release_key)
+        newer = [
+            document
+            for document in documents
+            if not document.get("disabled") and int(major_of(document)) > int(major)
+        ]
+        if serving or newer:
+            raise Retired(service, major, max(serving, key=release_key) if serving else None)
+        raise Unavailable(f"No maintained formula serves {service}@{major}")
 
     def component(self, name, tags, *, role=None):
         document = self.get(name)

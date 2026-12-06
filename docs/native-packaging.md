@@ -58,8 +58,8 @@ PostgreSQL and pg_ctl on Linux export the private Perl module paths before
 initializing the embedded interpreter. No global Homebrew prefix or user
 configuration is rewritten.
 
-The metadata schema (`latest`, `sha256`, `filename`, `deps`) stays the same. Archive
-names become content-addressed. The first release rebuilds the configured catalogue
+The metadata schema keeps `latest`, `sha256`, `filename` and `deps`, and adds
+`endOfLife`, described below. Archive names become content-addressed. The first release rebuilds the configured catalogue
 because its packaging fingerprint changes. Subsequent schedules select only changed
 inputs, failed/missing entries or explicitly forced service lines.
 
@@ -81,6 +81,31 @@ by recognized service archives no longer referenced by the current catalogues.
 PHP archives, independent utility packages and unrelated bucket objects are outside
 this cleanup. Reconciliation also runs when no package needs rebuilding. There is
 no separate compatibility catalogue or archive-retention period.
+
+## End of upstream support
+
+Homebrew announces the end of a formula with a deprecation date, then disables it,
+then deletes it. The plan dates every configured major with the deprecation date of
+the formula that serves it, or its disable date when it was never deprecated, and
+publication stamps that date as `endOfLife` on the major's entry of every platform
+catalogue, rebuilt or not. Fadogen reads it to stop offering the major for new
+installations and to mark existing ones.
+
+A major is retired once Homebrew maintains no formula serving it: either every such
+formula is disabled, or none remains while a newer major of the service is
+maintained. The family of formulae is read from the unversioned formula and from
+every configured versioned one, since PostgreSQL has no unversioned formula. A
+retired major is not a failure. It plans no package, so its published archives stay
+served, frozen at their last version, and keep being referenced by the catalogue. Its
+date is the earliest known among Homebrew's, the one already published and the day
+the retirement is observed, so a formula Homebrew has since deleted keeps its date.
+
+A production run opens one issue per retired major, titled after the formula family
+and labelled `end-of-life`. Issues are matched by title across open and closed ones,
+so the maintainer is told once. Withdrawing the archives is the explicit removal of
+the major from `services.json`, after which the next reconciliation deletes them like
+any other unreferenced archive. The application must keep a way to install a retired
+major: a project coming back from a container needs the same major to copy its data.
 
 ## Qualification status
 

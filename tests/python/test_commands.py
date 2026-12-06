@@ -34,7 +34,7 @@ class CommandTests(unittest.TestCase):
                 "targets": [{"os": "darwin", "arch": "arm64"}, {"os": "linux", "arch": "arm64"}],
             },
         )
-        write_json(self.directory / "plan.json", {"packages": [package()]})
+        write_json(self.directory / "plan.json", {"packages": [package()], "lifecycle": []})
         (self.directory / "receipts").mkdir()
 
     def invoke(self, arguments):
