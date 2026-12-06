@@ -22,12 +22,16 @@ even when the unversioned formula has moved to a different major. Missing bottle
 are reported as unavailable; they never trigger a source compilation or remove a
 previously published platform entry.
 
-Every catalogue entry carries `endOfLife`: the date Homebrew deprecates the formula
-serving the major, which announces the end of upstream support, or `null` when none
-is announced. When Homebrew stops maintaining a major, because every formula serving
-it is disabled or none is left while a newer major is maintained, the plan records
-the major as retired instead of failing. Nothing is rebuilt: the published archives
-stay served on every platform, frozen at their last version and dated. A production
+Every catalogue entry carries the two lifecycle dates Homebrew announces for the
+formula serving the major, `null` when none is announced. `deprecationDate` starts
+Homebrew's warning period, sometimes a year before upstream support ends;
+`disableDate` is the day Homebrew stops building the formula, so the day the
+archive stops receiving updates. Neither is the upstream end of support, which
+Homebrew does not publish. When Homebrew stops maintaining a major, because every
+formula serving it is disabled or none is left while a newer major is maintained,
+the plan records the major as retired instead of failing. Nothing is rebuilt: the
+published archives stay served on every platform, frozen at their last version, with
+a `disableDate` no later than the run. A production
 run opens one GitHub issue per retired major, labelled `end-of-life`, and never opens
 it again, even once closed. Removing the major from `services.json` withdraws its
 archives on the next run. A major above every maintained formula is still reported

@@ -59,7 +59,7 @@ initializing the embedded interpreter. No global Homebrew prefix or user
 configuration is rewritten.
 
 The metadata schema keeps `latest`, `sha256`, `filename` and `deps`, and adds
-`endOfLife`, described below. Archive names become content-addressed. The first release rebuilds the configured catalogue
+`deprecationDate` and `disableDate`, described below. Archive names become content-addressed. The first release rebuilds the configured catalogue
 because its packaging fingerprint changes. Subsequent schedules select only changed
 inputs, failed/missing entries or explicitly forced service lines.
 
@@ -83,14 +83,22 @@ PHP archives, independent utility packages and unrelated bucket objects are outs
 this cleanup. Reconciliation also runs when no package needs rebuilding. There is
 no separate compatibility catalogue or archive-retention period.
 
-## End of upstream support
+## Deprecated and disabled majors
 
-Homebrew announces the end of a formula with a deprecation date, then disables it,
-then deletes it. The plan dates every configured major with the deprecation date of
-the formula that serves it, or its disable date when it was never deprecated, and
-publication stamps that date as `endOfLife` on the major's entry of every platform
-catalogue, rebuilt or not. Fadogen reads it to stop offering the major for new
-installations and to mark existing ones.
+Homebrew retires a formula in three steps: it deprecates it, then disables it, then
+deletes it. Its documentation defines the deprecation date as the start of a warning
+period, from which the formula should no longer be used, and the date is not
+necessarily the upstream end of support: `postgresql@14` was deprecated on
+2025-11-12, one year before PostgreSQL 14's last release, as its formula states. The
+disable date is when Homebrew stops building and installing the formula, so when a
+repackaged archive stops receiving updates. Homebrew does not publish the upstream
+end of support itself.
+
+The plan records both dates of the formula serving each configured major, and
+publication rewrites the major's entry of every platform catalogue, rebuilt or not,
+with `deprecationDate` and `disableDate`, `null` when Homebrew announces none.
+Fadogen stops offering a deprecated major for new installations and marks the
+installed ones, and reports a disabled one as no longer receiving updates.
 
 A major is retired once Homebrew maintains no formula serving it: either every such
 formula is disabled, or none remains while a newer major of the service is
@@ -98,8 +106,9 @@ maintained. The family of formulae is read from the unversioned formula and from
 every configured versioned one, since PostgreSQL has no unversioned formula. A
 retired major is not a failure. It plans no package, so its published archives stay
 served, frozen at their last version, and keep being referenced by the catalogue. Its
-date is the earliest known among Homebrew's, the one already published and the day
-the retirement is observed, so a formula Homebrew has since deleted keeps its date.
+disable date is never later than the run: Homebrew's when it has passed, otherwise
+the one already published, otherwise the day the retirement is observed. A formula
+Homebrew has since deleted therefore keeps the dates it was published with.
 
 A production run opens one issue per retired major, titled after the formula family
 and labelled `end-of-life`. Issues are matched by title across open and closed ones,
