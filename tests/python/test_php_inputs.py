@@ -1,119 +1,216 @@
 """PHP builds must observe all source inputs and keep their exact planned release."""
 
-import shutil
+import hashlib
+import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
 from native_packages.common import write_json
 from runtime_packages.php import (
-    SPC_PATCH,
-    build_arguments,
+    LINUX_TARGET,
     check_pinned_sources,
+    check_provenance,
+    declared_artifacts,
+    doctor_arguments,
     download_arguments,
-    download_environment,
+    download_lock,
+    environment,
+    json_document,
     source_snapshot,
     supported_branches,
+    toolchain_download_arguments,
 )
 
-# Stands in for the SPC globals the patch script uses, so it runs without SPC.
-SPC_HARNESS = """<?php
-namespace SPC\\store { class FileSystem { public static function removeDir($d) {
-    foreach (new \\RecursiveIteratorIterator(new \\RecursiveDirectoryIterator($d,
-        \\FilesystemIterator::SKIP_DOTS), \\RecursiveIteratorIterator::CHILD_FIRST) as $f) {
-        $f->isDir() ? rmdir($f) : unlink($f);
-    }
-    return rmdir($d);
-} } }
-namespace {
-    const SOURCE_PATH = __DIR__;
-    function patch_point() { return $GLOBALS['argv'][1]; }
-    function logger() { return new class { public function info($m) {} }; }
-    require $GLOBALS['argv'][2];
+PHP_SRC = "https://www.php.net/distributions/php-8.5.10.tar.xz"
+XDEBUG = "https://xdebug.org/files/xdebug-3.5.3.tgz"
+PACKAGE = {
+    "os": "linux",
+    "version": "8.5.10",
+    "extensions": ["curl"],
+    "shared_extensions": ["xdebug"],
+    "components": [
+        {"name": "php-src", "url": PHP_SRC, "sha256": "a" * 64},
+        {"name": "xdebug", "url": XDEBUG, "sha256": "b" * 64},
+        {"name": "spc", "url": "https://github.com/crazywhalecc/static-php-cli/releases/spc.tar.gz"},
+    ],
 }
-"""
+CURL = {"type": "ghrel", "repo": "curl/curl", "match": "curl.+\\.tar\\.xz"}
+ICONV = {"type": "filelist", "url": "https://ftp.gnu.org/gnu/libiconv/"}
+ICONV_MIRROR = {"type": "filelist", "url": "https://ftpmirror.gnu.org/gnu/libiconv/"}
+PKG_CONFIG = {"type": "ghrel", "repo": "static-php/hosted", "match": "pkg-config-x86_64-linux-musl-1.2.5.txz"}
+DECLARED = {
+    "curl": {"source": CURL},
+    "libiconv": {"source": ICONV, "source-mirror": ICONV_MIRROR},
+    "llvm-compiler-rt": {"source": {"type": "custom", "source-root": "compiler-rt"}},
+    "pkg-config": {"source": {"type": "url"}, "binary": {"linux-x86_64": PKG_CONFIG}},
+    "zig": {"binary": {"linux-x86_64": {"type": "custom"}}},
+    "openssl": {"source": {"type": "url"}, "binary": {"linux-x86_64": {"type": "hosted"}}},
+}
+
+
+def entry(kind, config, cache_type="archive", platform=None):
+    result = {"lock_type": kind, "cache_type": cache_type, "config": config}
+    return result | ({"platform": platform} if platform else {})
+
+
+def pinned():
+    return [
+        ("php-src", "source", None, entry("source", {"url": PHP_SRC})),
+        ("ext-xdebug", "source", None, entry("source", {"url": XDEBUG})),
+    ]
+
+
+def lock_archive(downloads, name, content, *, kind="source", version=None):
+    """Write a download and the SPC lock entry that describes it."""
+    path = downloads / f"{name}.tar.gz"
+    path.write_bytes(content)
+    cache_path = downloads / ".cache.json"
+    cache = json.loads(cache_path.read_text()) if cache_path.exists() else {}
+    record = {
+        "lock_type": kind,
+        "cache_type": "archive",
+        "filename": path.name,
+        "hash": hashlib.sha1(content).hexdigest(),
+        "version": version,
+        "config": {},
+    }
+    if kind == "binary":
+        cache[name] = {"source": None, "binary": {"linux-x86_64": record | {"platform": "linux-x86_64"}}}
+    else:
+        cache[name] = {"source": record, "binary": []}
+    write_json(cache_path, cache)
+    return path
 
 
 class PhpInputTests(unittest.TestCase):
-    def test_php_download_uses_full_version_and_official_pinned_source(self):
-        package = {
-            "version": "8.5.10",
-            "extensions": ["curl"],
-            "shared_extensions": ["xdebug"],
-            "components": [
-                {"name": "php-src", "url": "https://www.php.net/distributions/php-8.5.10.tar.xz"},
-                {"name": "xdebug", "url": "https://xdebug.org/files/xdebug-3.5.3.tgz"},
-                {"name": "spc", "url": "https://github.com/crazywhalecc/static-php-cli/releases/spc.tar.gz"},
-            ],
-        }
-        arguments = download_arguments("/test/spc", package)
-        self.assertIn("--with-php=8.5.10", arguments)
-        self.assertIn("--custom-url=php-src:https://www.php.net/distributions/php-8.5.10.tar.xz", arguments)
-        self.assertIn("--custom-url=xdebug:https://xdebug.org/files/xdebug-3.5.3.tgz", arguments)
+    def test_php_download_takes_planned_php_and_xdebug_bytes_and_no_suggestion(self):
+        arguments = download_arguments("/test/spc", PACKAGE)
+        self.assertEqual(arguments[:2], ["/test/spc", "download"])
+        self.assertIn("--for-packages=php-cli,php-fpm,ext-curl,ext-xdebug", arguments)
+        self.assertIn(f"--custom-url=php-src:{PHP_SRC}", arguments)
+        self.assertIn(f"--custom-url=ext-xdebug:{XDEBUG}", arguments)
         self.assertEqual(sum(argument.startswith("--custom-url=") for argument in arguments), 2)
-        self.assertIn("--ignore-cache-sources", arguments)
-        self.assertIn("--prefer-pre-built", arguments)
-        self.assertIn("--without-suggestions", arguments)
-        self.assertIn("--shallow-clone", arguments)
+        self.assertIn("--without-suggests", arguments)
+        # Options SPC 3 renamed or dropped make the command fail or mean nothing.
+        for removed in ["--with-php", "--prefer-pre-built", "--shallow-clone", "--ignore-cache-sources"]:
+            self.assertFalse(any(argument.startswith(removed) for argument in arguments), removed)
 
-    def test_php_download_never_falls_back_to_alternative_sources(self):
-        package = {"version": "8.4.28", "extensions": ["iconv"], "shared_extensions": [], "components": []}
-        self.assertIn("--no-alt", download_arguments("/test/spc", package))
+    def test_php_downloads_never_fall_back_to_mirrors_or_prebuilt_libraries(self):
+        for arguments in [
+            download_arguments("/test/spc", PACKAGE),
+            toolchain_download_arguments("/test/spc"),
+        ]:
+            with self.subTest(arguments=arguments):
+                self.assertIn("--no-alt", arguments)
+                self.assertIn("--source-only", arguments)
 
-    def test_php_build_runs_the_imap_patch_inside_spc(self):
-        package = {"extensions": ["imap", "curl"], "shared_extensions": ["xdebug"]}
-        arguments = build_arguments("/test/spc", package)
-        self.assertEqual(arguments[:3], ["/test/spc", "build", "imap,curl"])
-        self.assertIn(f"--with-added-patch={SPC_PATCH.resolve()}", arguments)
-        self.assertTrue(SPC_PATCH.is_file())
+    def test_only_github_runners_let_the_doctor_change_the_system(self):
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            self.assertEqual(doctor_arguments("/test/spc"), ["/test/spc", "doctor", "--auto-fix"])
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+            self.assertEqual(doctor_arguments("/test/spc"), ["/test/spc", "doctor", "--auto-fix=never"])
 
-    @unittest.skipUnless(shutil.which("php"), "PHP CLI unavailable")
-    def test_imap_patch_removes_only_a_stub_left_by_php_84(self):
-        def run(point, files):
-            with tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                for name in files:
-                    (root / "php-src/ext/imap" / name).parent.mkdir(parents=True, exist_ok=True)
-                    (root / "php-src/ext/imap" / name).write_text("")
-                (root / "harness.php").write_text(SPC_HARNESS)
-                subprocess.run(["php", root / "harness.php", point, SPC_PATCH], check=True)
-                return (root / "php-src/ext/imap").is_dir()
-
-        stub = ["tests/oom_imap_mime_header_decode.phpt"]
-        self.assertFalse(run("before-exts-extract", stub))
-        self.assertTrue(run("after-php-extract", stub))
-        self.assertTrue(run("before-exts-extract", ["config.m4", "php_imap.c"]))
-
-    def test_spc_downloads_give_up_on_unreachable_hosts_before_the_step_timeout(self):
-        with tempfile.TemporaryDirectory() as configuration:
-            environment = download_environment({"os": "linux"}, configuration)
-            self.assertEqual(environment["CURL_HOME"], configuration)
-            self.assertEqual(environment["SPC_LIBC"], "glibc")
-            self.assertEqual((Path(configuration) / ".curlrc").read_text(), "connect-timeout = 20\n")
+    def test_spc_gets_the_github_token_only_where_asked(self):
+        inherited = {
+            "GH_TOKEN": "secret",
+            "GITHUB_USER": "someone",
+            "SPC_LIBC": "glibc",
+            "SPC_TOOLCHAIN": "x",
+        }
+        with patch.dict(os.environ, inherited):
+            authenticated = environment(PACKAGE, github_token=True)
+            anonymous = environment(PACKAGE, github_token=False)
+            macos = environment(PACKAGE | {"os": "darwin"}, github_token=False)
+        self.assertEqual(authenticated["GITHUB_TOKEN"], "secret")
+        for result in [authenticated, anonymous, macos]:
+            self.assertNotIn("GH_TOKEN", result)
+            self.assertNotIn("GITHUB_USER", result)
+            self.assertNotIn("SPC_LIBC", result)
+            self.assertNotIn("SPC_TOOLCHAIN", result)
+        self.assertNotIn("GITHUB_TOKEN", anonymous)
+        self.assertEqual(anonymous["SPC_TARGET"], LINUX_TARGET)
+        self.assertNotIn("SPC_TARGET", macos)
 
     def test_downloaded_pinned_sources_must_match_their_planned_bytes(self):
-        package = {
-            "components": [
-                {"name": "php-src", "sha256": "a" * 64},
-                {"name": "xdebug", "sha256": "b" * 64},
-                {"name": "spc", "sha256": "c" * 64},
-            ]
-        }
         planned = [
-            {"name": "php-src", "sha256": "a" * 64},
-            {"name": "xdebug", "sha256": "b" * 64},
-            {"name": "libxml2", "sha256": "d" * 64},
+            {"name": "php-src", "kind": "source", "sha256": "a" * 64},
+            {"name": "ext-xdebug", "kind": "source", "sha256": "b" * 64},
+            {"name": "libxml2", "kind": "source", "sha256": "d" * 64},
         ]
-        check_pinned_sources(package, planned)
+        check_pinned_sources(PACKAGE, planned)
         for sources in [
-            [planned[0], {"name": "xdebug", "sha256": "e" * 64}, planned[2]],
+            [planned[0], {"name": "ext-xdebug", "kind": "source", "sha256": "e" * 64}, planned[2]],
+            [planned[0], {"name": "ext-xdebug", "kind": "binary", "sha256": "b" * 64}, planned[2]],
             [planned[0], planned[2]],
         ]:
             with self.subTest(sources=sources), self.assertRaisesRegex(ValueError, "xdebug"):
-                check_pinned_sources(package, sources)
+                check_pinned_sources(PACKAGE, sources)
+
+    def test_downloads_from_declared_primary_locations_pass_provenance(self):
+        check_provenance(
+            PACKAGE,
+            [
+                *pinned(),
+                ("curl", "source", None, entry("source", CURL)),
+                ("libiconv", "source", None, entry("source", ICONV)),
+                (
+                    "llvm-compiler-rt",
+                    "source",
+                    None,
+                    entry("source", {"url": "https://example.test/rt.tar.xz"}),
+                ),
+                (
+                    "pkg-config",
+                    "binary",
+                    "linux-x86_64",
+                    entry("binary", PKG_CONFIG, platform="linux-x86_64"),
+                ),
+                ("zig", "binary", "linux-x86_64", entry("binary", {"url": "https://ziglang.org/zig.tar.xz"})),
+            ],
+            DECLARED,
+        )
+
+    def test_mirrors_undeclared_locations_and_prebuilt_libraries_fail_provenance(self):
+        cases = {
+            "mirror": ("libiconv", "source", None, entry("source", ICONV_MIRROR)),
+            "does not declare": ("curl", "source", None, entry("source", CURL | {"repo": "fork/curl"})),
+            "prebuilt": ("openssl", "binary", "linux-x86_64", entry("binary", {"type": "hosted"})),
+            "declares no binary": ("pkg-config", "binary", "linux-aarch64", entry("binary", PKG_CONFIG)),
+        }
+        for message, row in cases.items():
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                check_provenance(PACKAGE, [*pinned(), row], DECLARED)
+
+    def test_pinned_sources_must_come_from_their_planned_url(self):
+        php_src, xdebug = pinned()
+        moved = ("php-src", "source", None, entry("source", {"url": "https://mirror.test/php.tar.xz"}))
+        for lock, message in [
+            ([moved, xdebug], "php-src from its planned URL"),
+            ([php_src], "did not download ext-xdebug"),
+        ]:
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                check_provenance(PACKAGE, lock, DECLARED)
+
+    def test_artifact_declarations_are_read_after_log_lines(self):
+        self.assertEqual(json_document('[WARNING] doctor\n{\n  "a": [1]\n}\n'), {"a": [1]})
+        with self.assertRaises(ValueError):
+            json_document("[ERROR] nothing\n")
+        infos = {
+            "curl": {"name": "curl", "artifact_name": None, "artifact": {"source": CURL}},
+            "ncurses": {"name": "ncurses", "artifact_name": "ncurses-other", "artifact": {}},
+        }
+        with patch(
+            "runtime_packages.php.run", side_effect=lambda arguments, **_: json.dumps(infos[arguments[2]])
+        ):
+            self.assertEqual(declared_artifacts("/test/spc", ["curl"], "/w", {}), {"curl": {"source": CURL}})
+            with self.assertRaisesRegex(ValueError, "ncurses"):
+                declared_artifacts("/test/spc", ["ncurses"], "/w", {})
 
     def test_invalid_upstream_support_cannot_retire_every_php_version(self):
         for response in [{}, {"8": {}}, {"8": {"supported_versions": []}}]:
@@ -124,28 +221,76 @@ class PhpInputTests(unittest.TestCase):
             ["8.4", "8.5"],
         )
 
+    def test_snapshot_records_each_download_with_its_kind_and_version(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            downloads = Path(temporary)
+            lock_archive(downloads, "libsodium", b"sodium", version="1.0.21")
+            lock_archive(downloads, "zig", b"zig", kind="binary", version="0.16.0")
+            self.assertEqual(
+                [(row["name"], row["kind"], row["version"]) for row in source_snapshot(downloads)],
+                [("libsodium", "source", "1.0.21"), ("zig", "binary", "0.16.0")],
+            )
+            self.assertEqual(
+                [row[:3] for row in download_lock(downloads)][1], ("zig", "binary", "linux-x86_64")
+            )
+
     def test_source_byte_changes_are_detected_but_timestamps_are_not(self):
         with tempfile.TemporaryDirectory() as temporary:
             downloads = Path(temporary)
-            source = downloads / "sodium.tar.gz"
-            source.write_bytes(b"old source")
-            write_json(
-                downloads / ".lock.json", {"libsodium": {"source_type": "archive", "filename": source.name}}
-            )
+            source = lock_archive(downloads, "libsodium", b"old source")
             first = source_snapshot(downloads)
             source.touch()
             self.assertEqual(source_snapshot(downloads), first)
-            source.write_bytes(b"patched source")
+            lock_archive(downloads, "libsodium", b"new source")
             self.assertNotEqual(source_snapshot(downloads), first)
+            # Bytes that no longer match SPC's own lock are never fingerprinted.
+            source.write_bytes(b"patched source")
+            with self.assertRaisesRegex(ValueError, "does not describe"):
+                source_snapshot(downloads)
 
-    def test_source_lock_cannot_read_outside_downloads(self):
+    def test_git_sources_are_fingerprinted_by_a_clean_locked_commit(self):
         with tempfile.TemporaryDirectory() as temporary:
             downloads = Path(temporary)
+            repository = downloads / "libaom"
+            repository.mkdir()
+
+            def git(*arguments):
+                return subprocess.run(
+                    ["git", "-C", repository, "-c", "user.name=t", "-c", "user.email=t@t", *arguments],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+
+            git("init", "-q")
+            (repository / "README").write_text("aom")
+            git("add", "README")
+            git("commit", "-q", "-m", "aom")
+            record = {"lock_type": "source", "cache_type": "git", "dirname": "libaom", "version": "dev-main"}
             write_json(
-                downloads / ".lock.json", {"php-src": {"source_type": "archive", "filename": "../private"}}
+                downloads / ".cache.json", {"libaom": {"source": record | {"hash": git("rev-parse", "HEAD")}}}
             )
-            with self.assertRaises(ValueError):
+            self.assertEqual(source_snapshot(downloads)[0]["version"], "dev-main")
+            (repository / "README").write_text("patched")
+            with self.assertRaisesRegex(ValueError, "committed tree"):
                 source_snapshot(downloads)
+            write_json(downloads / ".cache.json", {"libaom": {"source": record | {"hash": "0" * 40}}})
+            git("checkout", "-q", "README")
+            with self.assertRaisesRegex(ValueError, "does not describe"):
+                source_snapshot(downloads)
+
+    def test_source_lock_cannot_read_outside_downloads_or_take_local_trees(self):
+        for record in [
+            {"lock_type": "source", "cache_type": "archive", "filename": "../private"},
+            {"lock_type": "source", "cache_type": "local", "dirname": "elsewhere"},
+            {"lock_type": "binary", "cache_type": "archive", "filename": "php.tar.xz"},
+        ]:
+            with tempfile.TemporaryDirectory() as temporary, self.subTest(record=record):
+                downloads = Path(temporary)
+                (downloads / "elsewhere").mkdir()
+                write_json(downloads / ".cache.json", {"php-src": {"source": record}})
+                with self.assertRaises(ValueError):
+                    source_snapshot(downloads)
 
 
 if __name__ == "__main__":

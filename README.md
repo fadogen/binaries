@@ -69,8 +69,8 @@ Composer use Fadogen's PHP interpreter; they do not embed another PHP installati
 
 The PHP workflow checks daily rather than every six hours. PHP.net's supported
 branches bound the configured catalogue. Each native target resolves the required
-sources and available prebuilt libraries, then hashes those inputs before deciding
-whether compilation is necessary. This still starts native runners and downloads
+sources and its build tools, then hashes those inputs before deciding whether
+compilation is necessary. This still starts native runners and downloads
 sources on an unchanged check; it avoids repeating compilation, not all runner time.
 Optional sources that are not built are excluded. Full PHP versions and their
 official source checksums are frozen; no mutable nightly SPC executable is used.

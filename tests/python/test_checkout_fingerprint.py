@@ -16,7 +16,6 @@ class CheckoutFingerprintTests(unittest.TestCase):
     def test_crlf_checkout_settings_preserve_recipe_bytes(self):
         files = [
             ".github/scripts/runtime_packages/php.py",
-            ".github/scripts/runtime_packages/spc_imap_patch.php",
             ".github/scripts/native_packages/archive.py",
             ".github/scripts/entitlements-php.plist",
         ]

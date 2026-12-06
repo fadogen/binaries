@@ -33,20 +33,29 @@ publication jobs also share one concurrency group, described with the
 - PHP retains static-php-cli because the required native CLI/FPM extension set
   is not replaced by a generic PHP archive. The stable SPC release and its asset
   digests are pinned. PHP's full version and source checksum are planned before
-  execution; the source/dependency snapshot determines recompilation. Xdebug's
-  stable PECL release is planned the same way, as on Windows: SPC's own PIE
-  resolution also takes pre-releases. Required
-  dependency downloads use upstream prebuilt libraries where available. The
-  download selection excludes suggestions, matching the build's extension set.
-  Downloads never fall back to alternative sources: SPC's default alternative serves
-  repackaged archives that can hold an older release, as when it served libiconv 1.19
+  execution; the download snapshot determines recompilation. Xdebug's stable PECL
+  release is planned the same way, as on Windows: SPC's own PIE resolution also
+  takes pre-releases. Every library linked into PHP is compiled from its source:
+  the download selection excludes suggestions, matching the build's extension
+  set, and a failed source never falls back to a prebuilt library. Only build
+  tools come prebuilt: pkg-config, and Zig on Linux, which SPC's doctor installs
+  into the workspace from its recipes.
+  Preparation runs the doctor, then the downloads, then reads SPC's download lock,
+  `downloads/.cache.json`. The snapshot records each artifact's kind, version and
+  bytes, checked against the hash SPC locked. Each artifact must come from the
+  primary location SPC declares for it, as `spc dev:info --json` reports it, and
+  php-src and Xdebug from their planned URLs. Downloads skip SPC's declared mirrors,
+  and the lock check rejects a mirror, a prebuilt library or a local tree even if a
+  later SPC falls back to one implicitly, as 2.x did when it served libiconv 1.19
   for 1.19.1 while ftp.gnu.org was unreachable. An unreachable dependency site fails
   the preparation step, the target keeps its published package, and the next run
-  retries. Each connection attempt gives up after 20 seconds, so the step fails well
-  before its timeout.
-  Linux PHP carries the build host's `libcrypt.so.1` in `extensions/` with its
-  notice: c-client links it dynamically, not every distribution installs that
-  soname, and Fadogen's installer keeps only the executables and `extensions/`.
+  retries. Compilation then reads only the snapshot.
+  SPC sends `GITHUB_TOKEN` to some hosts outside GitHub, compiler-rt's download
+  among them, so only the doctor and the main download receive it.
+  Linux PHP is compiled by Zig against glibc 2.17 symbols, so it runs on any glibc
+  distribution since then and can load shared extensions. Its executables may need
+  only the C runtime libraries of the system allowlist; any other dynamic library
+  fails the build.
 - Windows PHP keeps the official NTS x64 ZIP. The manifest determines its compiler
   ABI; Xdebug and Redis versions and bytes are included in the fingerprint.
 - All macOS packaging targets ARM64 on macOS 26 runners. Linux uses Ubuntu 24.04
@@ -65,8 +74,8 @@ Only the final compressed archive is tested: extraction, movement to an unrelate
 path containing spaces, execution and restart. The receipt binds those tested
 bytes to the immutable source plan. macOS native tests deny Homebrew and installed
 Fadogen runtimes; Linux checks dynamic bindings and hides Linuxbrew on its disposable
-runner. Linux archives are then qualified again in `fedora:latest`, which lacks
-`libcrypt.so.1`; each host writes its evidence to its own directory. PHP checks
+runner. Linux archives are then qualified again in `fedora:latest`; each host writes
+its evidence to its own directory. PHP checks
 its full selected extension set, Xdebug loading, CLI and FPM/CGI requests, SQLite persistence, Intl, Sodium and GD. Windows runner execution does
 not establish independence from the Microsoft runtime already on that image.
 
@@ -76,7 +85,8 @@ must not be used to bypass that gate.
 
 The old PHP build manager, patch hooks and individual utility workflows are removed.
 SPC's pinned source recipe already excludes the problematic libsodium release and
-contains the Linux IMAP compiler adjustment; the old IMAP hook ran before extraction.
+contains the Linux IMAP compiler adjustment. Since 3.0, SPC also ignores the
+`ext/imap` stub that PHP 8.4 and 8.5 tarballs keep, so PECL imap needs no hook.
 CI compilation remains the acceptance test for replacing those hooks.
 
 ## Fadogen integration boundary
@@ -92,7 +102,7 @@ Reverb. Publication alone does not implement that UI behavior.
 ## References
 
 - [Composer downloads](https://getcomposer.org/download/)
-- [Static PHP CLI v2 manual](https://static-php.github.io/v2-docs/en/guide/manual-build.html)
+- [static-php-cli 3 migration guide](https://github.com/crazywhalecc/static-php-cli/blob/3.0.0/docs/en/guide/migrate-from-v2.md)
 - [Typesense installation](https://typesense.org/docs/guide/install-typesense.html)
 - [Garage quick start](https://garagehq.deuxfleurs.fr/documentation/quick-start/)
 - [Laravel Reverb](https://laravel.com/docs/12.x/reverb)
