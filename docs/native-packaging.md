@@ -155,7 +155,8 @@ Sources stay out of the package fingerprint, so naming them rebuilds nothing.
 Publication lists them on every catalogue entry built from the plan's inputs, rebuilt
 or not, as `sources`, a list of `{ "name", "url", "sha256" }`: `name` is the
 component the file belongs to and `url` is
-`https://binaries.fadogen.app/sources/<sha256>/<file>`. An entry built from other
+`https://binaries.fadogen.app/sources/<sha256>/<file>`. A PHP entry also gives each
+source's `version` when SPC locked one. An entry built from other
 inputs, after a failed rebuild or for a retired major, keeps the sources it was
 published with.
 
@@ -168,9 +169,9 @@ published, then the job fails with the keys it could not mirror.
 
 Sources are shared by the service and utility catalogues. Once a publication has
 read its catalogues back and removed its own obsolete objects, it reads every
-catalogue of the bucket and deletes the `sources/` keys that none lists. The service
-and utility publication jobs share one concurrency group, so no cleanup reads a
-catalogue that another publication is replacing. PHP mirrors no source.
+catalogue of the bucket and deletes the `sources/` keys that none lists. The service,
+utility and PHP publication jobs share one concurrency group, so no cleanup reads a
+catalogue that another publication is replacing.
 
 ## Qualification status
 

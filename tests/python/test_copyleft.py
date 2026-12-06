@@ -29,6 +29,7 @@ from runtime_packages.catalogues import catalogue_name
 from runtime_packages.planning import declared_sources
 from runtime_packages.storage import reconcile
 from test_planning import formula, package
+from test_runtime_catalogues import CORRESPONDING, spc_receipt
 from test_runtime_catalogues import package as runtime_package
 from test_runtime_catalogues import receipt as runtime_receipt
 from test_storage import MemoryStore, catalogue_key, entry
@@ -585,17 +586,44 @@ class RuntimePublicationTests(unittest.TestCase):
         self.assertIn(source_object("typesense-30.2.tar.gz"), store.objects)
         self.assertNotIn(stale, store.objects)
 
-    def test_the_php_plan_leaves_sources_untouched(self):
+    def php(self):
         row = runtime_package("php", os="linux", arch="arm64", major="8.5", version="8.5.10")
-        row["releaseDate"] = "27 Aug 2026"
+        row.update(engine="spc", releaseDate="27 Aug 2026")
+        snapshot = [{"name": "libsodium", "kind": "source", "version": "1.0.21", "sha256": "d" * 64}]
+        return row, spc_receipt(row, snapshot)
+
+    def stage(self, directory, entries):
+        for item in entries:
+            path = Path(directory) / source_key(item)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(item["file"])
+
+    def test_compiled_php_publishes_the_sources_its_build_staged(self):
+        row, receipt = self.php()
         orphan = source_object("orphan.tar.gz")
+        store = MemoryStore({catalogue_name(row): "{}", orphan: "bytes", receipt["filename"]: "new"})
+        with tempfile.TemporaryDirectory() as staged:
+            self.stage(staged, CORRESPONDING)
+            report = reconcile(store, [row], [receipt], tools=["php"], staged=staged)
+        self.assertEqual(report["unmirrored"], {})
+        record = json.loads(store.objects[catalogue_name(row)])["8.5"]
+        self.assertEqual(record["sources"], [published(item) for item in CORRESPONDING])
+        self.assertEqual(record["sources"][0]["version"], "8.5.10")
+        for item in CORRESPONDING:
+            self.assertEqual(store.objects[source_key(item)], item["file"])
+        self.assertNotIn(orphan, store.objects)
+
+    def test_a_php_source_no_build_staged_keeps_the_published_record(self):
+        row, receipt = self.php()
+        previous = {"8.5": {"latest": "8.5.9", "filename": "php-old.tar.gz", "deps": "e" * 64}}
         store = MemoryStore(
-            {catalogue_name(row): "{}", orphan: "bytes", runtime_receipt(row)["filename"]: "new"}
+            {catalogue_name(row): json.dumps(previous), "php-old.tar.gz": "old", receipt["filename"]: "new"}
         )
-        report = reconcile(store, [row], [runtime_receipt(row)], tools=["php"])
-        self.assertEqual(report["deleted_sources"], 0)
-        self.assertIn(orphan, store.objects)
-        self.assertNotIn("sources", json.loads(store.objects[catalogue_name(row)])["8.5"])
+        with tempfile.TemporaryDirectory() as staged:
+            self.stage(staged, CORRESPONDING[:2])
+            report = reconcile(store, [row], [receipt], tools=["php"], staged=staged)
+        self.assertEqual(list(report["unmirrored"]), [source_key(CORRESPONDING[2])])
+        self.assertEqual(json.loads(store.objects[catalogue_name(row)]), previous)
 
 
 class KeyTests(unittest.TestCase):

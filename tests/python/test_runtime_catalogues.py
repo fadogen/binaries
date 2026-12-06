@@ -1,5 +1,6 @@
 """Publication must preserve successful runtimes and refuse ambiguous storage state."""
 
+import hashlib
 import sys
 import unittest
 from copy import deepcopy
@@ -31,6 +32,29 @@ def receipt(row):
         "verified_sha256": "c" * 64,
         "filename": archive_name(row, "c" * 64),
     }
+
+
+def corresponding(name, version, file):
+    return {
+        "name": name,
+        "version": version,
+        "file": file,
+        "sha256": hashlib.sha256(file.encode()).hexdigest(),
+    }
+
+
+CORRESPONDING = [
+    corresponding("php-src", "8.5.10", "php-8.5.10.tar.xz"),
+    corresponding("libsodium", "1.0.21", "libsodium-1.0.21.tar.gz"),
+    corresponding("spc-source", "3.0.0", "static-php-cli-3.0.0.tar.gz"),
+]
+
+
+def spc_receipt(row, sources, corresponding_sources=CORRESPONDING):
+    """The receipt of a compiled PHP package built from the given snapshot."""
+    from runtime_packages.php import resolved_package
+
+    return receipt(resolved_package(row, sources)) | {"corresponding_sources": corresponding_sources}
 
 
 class RuntimeCatalogueTests(unittest.TestCase):
@@ -92,10 +116,17 @@ class RuntimeCatalogueTests(unittest.TestCase):
         row.update(engine="spc", releaseDate="27 Aug 2026")
         source = {"name": "libsodium", "kind": "source", "version": "1.0.21", "sha256": "d" * 64}
         resolved = resolved_package(row, [source])
-        result = merge_catalogues({}, [receipt(resolved)], [row])
+        result = merge_catalogues({}, [spc_receipt(row, [source])], [row])
         self.assertEqual(result[catalogue_name(row)]["8.5"]["deps"], resolved["deps"])
-        with self.assertRaises(ValueError):
-            merge_catalogues({}, [receipt(resolved) | {"sources": []}], [row])
+        for changes in [
+            {"sources": []},
+            {"corresponding_sources": []},
+            {"corresponding_sources": CORRESPONDING[1:]},
+            {"corresponding_sources": [CORRESPONDING[0] | {"file": "../php.tar.xz"}, *CORRESPONDING[1:]]},
+            {"corresponding_sources": [*CORRESPONDING, CORRESPONDING[0]]},
+        ]:
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                merge_catalogues({}, [spc_receipt(row, [source]) | changes], [row])
 
 
 if __name__ == "__main__":

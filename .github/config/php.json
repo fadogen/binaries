@@ -82,5 +82,17 @@
         "sha256": "7de36e954f7aa88f8b1181870814d3fe2cbb4e31196ff9181e2957f34e67b640"
       }
     }
+  },
+  "licenses": {
+    "gmp": "LGPL-3.0-or-later OR GPL-2.0-or-later",
+    "imagemagick": "ImageMagick",
+    "imap": "Apache-2.0",
+    "ldap": "OLDAP-2.8",
+    "libaom": "BSD-2-Clause",
+    "libde265": "LGPL-3.0-or-later",
+    "libheif": "LGPL-3.0-or-later",
+    "libsodium": "ISC",
+    "ncurses": "X11-distribute-modifications-variant",
+    "onig": "BSD-2-Clause"
   }
 }
