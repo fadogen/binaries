@@ -60,7 +60,8 @@ class ResolutionTests(unittest.TestCase):
         with self.assertRaises(Retired) as raised:
             api.resolve("postgresql", "14", ["14", "15"])
         self.assertEqual(raised.exception.formula, "postgresql@14")
-        self.assertEqual(raised.exception.end_of_life, date(2025, 11, 12))
+        self.assertEqual(raised.exception.deprecation_date, date(2025, 11, 12))
+        self.assertEqual(raised.exception.disable_date, date(2026, 11, 30))
         self.assertEqual(raised.exception.reason, "unsupported")
 
     def test_retired_is_not_an_unavailable_target(self):
@@ -88,19 +89,20 @@ class ResolutionTests(unittest.TestCase):
         with self.assertRaises(Retired) as raised:
             api.resolve("postgresql", "14", ["14", "15"])
         self.assertIsNone(raised.exception.formula)
-        self.assertIsNone(raised.exception.end_of_life)
+        self.assertIsNone(raised.exception.disable_date)
 
     def test_a_major_above_every_maintained_formula_is_unavailable_not_retired(self):
         api = FormulaAPI(documents={"postgresql@15": maintained_15()})
         with self.assertRaisesRegex(Unavailable, "postgresql@20"):
             api.resolve("postgresql", "20", ["15", "20"])
 
-    def test_a_formula_disabled_without_deprecation_ends_on_its_disable_date(self):
+    def test_a_formula_disabled_without_deprecation_has_only_its_disable_date(self):
         retired = postgresql("13", "13.23", disabled=True, disable_date="2026-03-01")
         api = FormulaAPI(documents={"postgresql@13": retired})
         with self.assertRaises(Retired) as raised:
             api.resolve("postgresql", "13", ["13"])
-        self.assertEqual(raised.exception.end_of_life, date(2026, 3, 1))
+        self.assertIsNone(raised.exception.deprecation_date)
+        self.assertEqual(raised.exception.disable_date, date(2026, 3, 1))
 
     def test_a_missing_formula_is_requested_from_the_network_once(self):
         api = FormulaAPI()
@@ -166,13 +168,14 @@ class PlanTests(unittest.TestCase):
                 "service": "postgresql",
                 "major": "14",
                 "formula": "postgresql@14",
-                "endOfLife": "2025-11-12",
+                "deprecationDate": "2025-11-12",
+                "disableDate": "2026-11-30",
                 "retired": True,
                 "reason": "unsupported",
             },
         )
 
-    def test_a_maintained_major_carries_the_end_of_support_homebrew_announces(self):
+    def test_a_maintained_major_carries_the_dates_homebrew_announces(self):
         write_json(self.directory / "api/postgresql@14.json", disabled_14())
         self.assertEqual(
             self.lifecycle(self.plan(), "15"),
@@ -180,40 +183,48 @@ class PlanTests(unittest.TestCase):
                 "service": "postgresql",
                 "major": "15",
                 "formula": "postgresql@15",
-                "endOfLife": "2027-11-11",
+                "deprecationDate": "2027-11-11",
+                "disableDate": "2028-11-11",
                 "retired": False,
                 "reason": None,
             },
         )
 
-    def test_a_removed_formula_keeps_the_end_date_its_archives_were_published_with(self):
+    def test_a_removed_formula_keeps_the_dates_its_archives_were_published_with(self):
+        dates = {"deprecationDate": "2025-11-12", "disableDate": "2026-11-30"}
         write_json(
             self.directory / "metadata" / catalogue_key("darwin-arm64"),
-            {
-                "postgresql": {
-                    "14": {**entry("postgresql-14.25-darwin-arm64.tar.gz"), "endOfLife": "2025-11-12"}
-                }
-            },
+            {"postgresql": {"14": {**entry("postgresql-14.25-darwin-arm64.tar.gz"), **dates}}},
         )
-        self.assertEqual(self.lifecycle(self.plan(), "14")["endOfLife"], "2025-11-12")
+        row = self.lifecycle(self.plan(), "14")
+        self.assertEqual({field: row[field] for field in dates}, dates)
 
-    def test_a_removed_formula_nobody_dated_ends_on_the_day_it_is_observed(self):
+    def test_a_removed_formula_nobody_dated_is_disabled_on_the_day_it_is_observed(self):
         row = self.lifecycle(self.plan(), "14")
         self.assertTrue(row["retired"])
         self.assertIsNone(row["formula"])
-        self.assertEqual(row["endOfLife"], TODAY.isoformat())
+        self.assertIsNone(row["deprecationDate"])
+        self.assertEqual(row["disableDate"], TODAY.isoformat())
+
+    def test_a_retirement_never_announces_a_disable_date_after_the_run(self):
+        # Disabled ahead of the date it announced: no update reaches the
+        # archive from now on, so the published day is the observed one.
+        early = {**disabled_14(), "disable_date": "2027-06-30"}
+        write_json(self.directory / "api/postgresql@14.json", early)
+        self.assertEqual(self.lifecycle(self.plan(), "14")["disableDate"], TODAY.isoformat())
 
 
 def plan_with(lifecycle, packages=()):
     return {"packages": list(packages), "lifecycle": lifecycle}
 
 
-def row(service, major, ends, *, retired=False):
+def row(service, major, deprecated, disabled, *, retired=False):
     return {
         "service": service,
         "major": major,
         "formula": f"{service}@{major}",
-        "endOfLife": ends,
+        "deprecationDate": deprecated,
+        "disableDate": disabled,
         "retired": retired,
         "reason": "unsupported" if retired else None,
     }
@@ -224,36 +235,53 @@ class CatalogueTests(unittest.TestCase):
         "services": {"postgresql": ["14", "15"], "redis": ["8"]},
         "targets": [{"os": "darwin", "arch": "arm64"}, {"os": "windows", "arch": "x86_64"}],
     }
+    retired_14 = row("postgresql", "14", "2025-11-12", "2026-11-30", retired=True)
 
-    def test_a_retired_major_keeps_its_archives_on_every_platform_with_its_end_date(self):
+    def test_a_retired_major_keeps_its_archives_on_every_platform_with_its_dates(self):
         frozen = {
             "darwin-arm64": {"postgresql": {"14": entry("postgresql-14.25-darwin-arm64.tar.gz")}},
             "windows-x86_64": {"postgresql": {"14": entry("postgresql-14.20-windows-x86_64.zip")}},
         }
-        after = reconcile_catalogue(
-            frozen, [], plan_with([row("postgresql", "14", "2025-11-12", retired=True)]), self.config
-        )
+        after = reconcile_catalogue(frozen, [], plan_with([self.retired_14]), self.config)
         for target, catalogue in frozen.items():
             self.assertEqual(
                 after[target]["postgresql"]["14"],
-                {**catalogue["postgresql"]["14"], "endOfLife": "2025-11-12"},
+                {
+                    **catalogue["postgresql"]["14"],
+                    "deprecationDate": "2025-11-12",
+                    "disableDate": "2026-11-30",
+                },
             )
 
-    def test_a_rebuilt_major_publishes_its_announced_end_and_an_undated_one_publishes_none(self):
+    def test_a_planned_entry_keeps_only_the_archive_record_and_the_dates(self):
+        stale = {**entry("postgresql-14.25-darwin-arm64.tar.gz"), "endOfLife": "2025-11-12"}
+        after = reconcile_catalogue(
+            {"darwin-arm64": {"postgresql": {"14": stale}}}, [], plan_with([self.retired_14]), self.config
+        )
+        self.assertEqual(
+            set(after["darwin-arm64"]["postgresql"]["14"]),
+            {"latest", "sha256", "filename", "deps", "deprecationDate", "disableDate"},
+        )
+
+    def test_a_rebuilt_major_publishes_its_announced_dates_and_an_undated_one_publishes_none(self):
         built = package()
         receipt = {**built, "sha256": "c" * 64, "verified_sha256": "c" * 64}
         after = reconcile_catalogue(
             {"darwin-arm64": {"postgresql": {"15": entry("postgresql-15.20-darwin-arm64.tar.gz")}}},
             [receipt],
-            plan_with([row("redis", "8", None), row("postgresql", "15", "2027-11-11")], [built]),
+            plan_with(
+                [row("redis", "8", None, None), row("postgresql", "15", "2027-11-11", "2028-11-11")],
+                [built],
+            ),
             self.config,
         )
-        self.assertIsNone(after["darwin-arm64"]["redis"]["8"]["endOfLife"])
-        self.assertEqual(after["darwin-arm64"]["redis"]["8"]["sha256"], "c" * 64)
-        self.assertEqual(after["darwin-arm64"]["postgresql"]["15"]["endOfLife"], "2027-11-11")
+        redis = after["darwin-arm64"]["redis"]["8"]
+        self.assertEqual((redis["deprecationDate"], redis["disableDate"]), (None, None))
+        self.assertEqual(redis["sha256"], "c" * 64)
+        self.assertEqual(after["darwin-arm64"]["postgresql"]["15"]["disableDate"], "2028-11-11")
 
-    def test_a_major_outside_a_filtered_plan_keeps_its_published_date(self):
-        dated = {**entry("postgresql-14.25-darwin-arm64.tar.gz"), "endOfLife": "2025-11-12"}
+    def test_a_major_outside_a_filtered_plan_keeps_what_it_was_published_with(self):
+        dated = {**entry("postgresql-14.25-darwin-arm64.tar.gz"), "disableDate": "2026-11-30"}
         after = reconcile_catalogue(
             {"darwin-arm64": {"postgresql": {"14": dated}}}, [], plan_with([]), self.config
         )
@@ -268,14 +296,12 @@ class CatalogueTests(unittest.TestCase):
                 frozen: "archive",
             }
         )
-        store.reconcile_metadata(
-            self.config, plan_with([row("postgresql", "14", "2025-11-12", retired=True)]), []
-        )
+        store.reconcile_metadata(self.config, plan_with([self.retired_14]), [])
         self.assertIn(frozen, store.objects)
         self.assertEqual(store.deleted_batches, [])
         self.assertEqual(
-            json.loads(store.objects[catalogue_key("darwin-arm64")])["postgresql"]["14"]["endOfLife"],
-            "2025-11-12",
+            json.loads(store.objects[catalogue_key("darwin-arm64")])["postgresql"]["14"]["disableDate"],
+            "2026-11-30",
         )
 
 
@@ -316,14 +342,15 @@ class FakeTracker(IssueTracker):
 
 
 class ReportTests(unittest.TestCase):
-    retired_14 = row("postgresql", "14", "2025-11-12", retired=True)
+    retired_14 = row("postgresql", "14", "2025-11-12", "2026-11-30", retired=True)
+    maintained_15 = row("postgresql", "15", "2027-11-11", "2028-11-11")
 
     def test_each_retired_major_opens_one_issue_with_the_published_date(self):
         tracker = FakeTracker()
-        opened = report_retired([self.retired_14, row("postgresql", "15", "2027-11-11")], tracker)
+        opened = report_retired([self.retired_14, self.maintained_15], tracker)
         self.assertEqual(opened, ["End of life: postgresql@14"])
         [issue] = tracker.issues
-        self.assertIn('"endOfLife": "2025-11-12"', issue["body"])
+        self.assertIn('"disableDate": "2026-11-30"', issue["body"])
         self.assertIn("`postgresql@14`, is disabled, for the reason `unsupported`.", issue["body"])
         self.assertIn('remove `"14"` from `postgresql`', issue["body"])
 
@@ -352,7 +379,7 @@ class ReportTests(unittest.TestCase):
 
     def test_nothing_retired_reaches_no_github_endpoint(self):
         tracker = FakeTracker()
-        self.assertEqual(report_retired([row("postgresql", "15", "2027-11-11")], tracker), [])
+        self.assertEqual(report_retired([self.maintained_15], tracker), [])
         self.assertEqual(tracker.calls, [])
 
     def test_a_removed_formula_explains_the_newer_major(self):
