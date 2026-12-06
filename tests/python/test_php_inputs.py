@@ -122,6 +122,7 @@ class PhpInputTests(unittest.TestCase):
             "GITHUB_USER": "someone",
             "SPC_LIBC": "glibc",
             "SPC_TOOLCHAIN": "x",
+            "SPC_DEFAULT_LDFLAGS": "-Wl,-dead_strip",
         }
         with patch.dict(os.environ, inherited):
             authenticated = environment(PACKAGE, github_token=True)
@@ -136,6 +137,9 @@ class PhpInputTests(unittest.TestCase):
         self.assertNotIn("GITHUB_TOKEN", anonymous)
         self.assertEqual(anonymous["SPC_TARGET"], LINUX_TARGET)
         self.assertNotIn("SPC_TARGET", macos)
+        # Extensions call PHP functions nothing in PHP itself references.
+        self.assertEqual(macos["SPC_DEFAULT_LDFLAGS"], "")
+        self.assertNotIn("SPC_DEFAULT_LDFLAGS", anonymous)
 
     def test_downloaded_pinned_sources_must_match_their_planned_bytes(self):
         planned = [

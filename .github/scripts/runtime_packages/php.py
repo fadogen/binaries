@@ -42,7 +42,12 @@ BUNDLED_LICENSES = re.compile(r"[A-Za-z0-9][^/]*/src/globals/licenses/([A-Za-z0-
 TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_USER"}
 
 # The recipe owns the toolchain: an inherited selection would change the build.
-TOOLCHAIN_VARIABLES = {"SPC_LIBC", "SPC_TARGET", "SPC_TOOLCHAIN"}
+TOOLCHAIN_VARIABLES = {"SPC_LIBC", "SPC_TARGET", "SPC_TOOLCHAIN", "SPC_DEFAULT_LDFLAGS"}
+
+# SPC 3.0.0 links macOS with -dead_strip, which drops the PHP functions that only
+# extensions call, such as php_get_module_initialized, so Xdebug cannot load.
+# An empty value keeps SPC's default from applying.
+MACOS_LDFLAGS = ""
 
 
 def php_packager_digest():
@@ -356,6 +361,8 @@ def environment(package, *, github_token):
         result["GITHUB_TOKEN"] = token
     if package["os"] == "linux":
         result["SPC_TARGET"] = LINUX_TARGET
+    else:
+        result["SPC_DEFAULT_LDFLAGS"] = MACOS_LDFLAGS
     return result
 
 
