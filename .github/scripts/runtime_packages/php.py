@@ -163,6 +163,9 @@ def download_arguments(spc, package):
         "--without-suggestions",
         "--shallow-clone",
         "--retry=2",
+        # SPC otherwise retries a failed source from its default alternative, a
+        # repackaged archive that can hold an older release than upstream.
+        "--no-alt",
     ]
 
 
