@@ -33,7 +33,7 @@ architectures. PHP also uses a Windows x64 runner to execute its CLI and CGI.
 | --- | --- | --- |
 | Composer | Official PHAR and SHA-256 | Version, project validation, offline installation |
 | Garage | Homebrew bottles with runtime dependencies | Single-node S3 upload/download, restart, persisted object |
-| Typesense | Official macOS/Linux archives | Health, version, collection indexing, search after restart |
+| Typesense | Official macOS/Linux archives, with the GPL-3.0 text of the release tag | Health, version, collection indexing, search after restart |
 | sshpass | Homebrew macOS ARM64 bottle | Version and controlling-terminal password exchange |
 | Reverb | Committed source and Composer lock from `fadogen/laravel-reverb` | WebSocket upgrade, subscription, signed event broadcast, restart |
 | PHP | Pinned stable static-php-cli on Unix; official NTS x64 ZIP on Windows | CLI and FPM/CGI requests, extensions, SQLite persistence, Intl, Sodium, GD, Xdebug |

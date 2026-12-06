@@ -56,6 +56,55 @@ class RuntimeBuildTests(unittest.TestCase):
             self.assertTrue(Path("result/artisan").is_file())
             self.assertTrue(Path("result/LICENSE").is_file())
 
+    def typesense_package(self, components):
+        return {
+            "service": "typesense",
+            "engine": "vendor",
+            "os": "linux",
+            "arch": "x86_64",
+            "packager": packager_digest(),
+            "components": components,
+        }
+
+    def test_typesense_ships_the_gpl_text_of_its_release_tag(self):
+        with tempfile.TemporaryDirectory() as temporary, chdir(temporary):
+            cache = Path(".cache")
+            cache.mkdir()
+            server = Path("typesense-server")
+            server.write_text("server")
+            with tarfile.open(cache / "typesense.tar.gz", "w:gz") as archive:
+                archive.add(server, arcname="typesense-server")
+            notice = cache / f"{'b' * 64}.tar.gz"
+            notice.write_text("GNU GENERAL PUBLIC LICENSE Version 3")
+            package = self.typesense_package(
+                [
+                    {"name": "typesense", "url": "archive", "sha256": "a" * 64},
+                    {"name": "license", "url": "notice", "sha256": "b" * 64},
+                ]
+            )
+            with patch(
+                "runtime_packages.build.Downloader.fetch",
+                side_effect=[cache / "typesense.tar.gz", notice],
+            ):
+                assemble_runtime(package, Path("result"), cache)
+            self.assertEqual(Path("result/LICENSE").read_text(), "GNU GENERAL PUBLIC LICENSE Version 3")
+            self.assertTrue(Path("result/typesense-server").is_file())
+
+    def test_typesense_without_its_license_text_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary, chdir(temporary):
+            cache = Path(".cache")
+            cache.mkdir()
+            server = Path("typesense-server")
+            server.write_text("server")
+            with tarfile.open(cache / "typesense.tar.gz", "w:gz") as archive:
+                archive.add(server, arcname="typesense-server")
+            package = self.typesense_package([{"name": "typesense", "url": "archive", "sha256": "a" * 64}])
+            with (
+                patch("runtime_packages.build.Downloader.fetch", return_value=cache / "typesense.tar.gz"),
+                self.assertRaisesRegex(ValueError, "exactly one license text"),
+            ):
+                assemble_runtime(package, Path("result"), cache)
+
 
 if __name__ == "__main__":
     unittest.main()

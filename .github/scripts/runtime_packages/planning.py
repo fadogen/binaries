@@ -53,13 +53,22 @@ def plan(config, cache, *, tools=None):
                 component = composer_source(cache)
                 package.update(engine="phar", version=component["version"], components=[component])
             elif tool == "typesense":
-                version = stable_release(
-                    get_json("https://api.github.com/repos/typesense/typesense/releases/latest")
-                )
+                release = get_json("https://api.github.com/repos/typesense/typesense/releases/latest")
+                version = stable_release(release)
                 arch = "amd64" if target["arch"] == "x86_64" else "arm64"
                 url = f"https://dl.typesense.org/releases/{version}/typesense-server-{version}-{target['os']}-{arch}.tar.gz"
+                # The official archive carries the server alone. The GPL-3.0 text
+                # comes from the source tree at the release tag, hashed like the archive.
+                notice = (
+                    f"https://raw.githubusercontent.com/typesense/typesense/{release['tag_name']}/LICENSE.txt"
+                )
                 package.update(
-                    engine="vendor", version=version, components=[{"name": tool, **cache.source(url)}]
+                    engine="vendor",
+                    version=version,
+                    components=[
+                        {"name": tool, **cache.source(url)},
+                        {"name": "license", **cache.source(notice)},
+                    ],
                 )
             else:
                 repository = config["reverb_repository"]
