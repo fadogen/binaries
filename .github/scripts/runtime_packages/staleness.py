@@ -1,0 +1,122 @@
+"""Report the PHP dependencies older than the release Homebrew ships.
+
+The report never blocks publication: SPC pins some dependencies on purpose,
+and a stale pin must not hold back PHP's own security releases.
+"""
+
+import re
+
+from native_packages.homebrew import Unavailable
+from native_packages.lifecycle import IssueTracker
+
+from .php import version_key
+
+LABEL = "stale-dependency"
+# A download SPC locks without a version still names its release in its file.
+FILE_VERSION = re.compile(r"[^/]*?[-_]v?([0-9]+(?:\.[0-9]+)+)\.(?:tar\.[a-z0-9]+|tgz|zip)")
+
+
+def tracker(repository):
+    return IssueTracker(
+        repository,
+        label=LABEL,
+        description="A PHP dependency older than the release Homebrew ships",
+        color="fbca04",
+    )
+
+
+def published_version(entry):
+    version = entry.get("version")
+    if isinstance(version, str):
+        return version
+    match = FILE_VERSION.fullmatch(entry.get("url", "").rsplit("/", 1)[-1])
+    return match[1] if match else None
+
+
+def published_versions(catalogues):
+    """The oldest version of each artifact a published PHP package lists, and where it ships."""
+    found = {}
+    for name, catalogue in sorted(catalogues.items()):
+        target = name.removeprefix("metadata-php-").removesuffix(".json")
+        for major, record in sorted(catalogue.items()):
+            for entry in record.get("sources", []) if isinstance(record, dict) else []:
+                version = published_version(entry)
+                if version is None or version_key(version) is None:
+                    continue
+                place = f"PHP {major} {target}"
+                current = found.get(entry["name"])
+                if current is None or version_key(version) < version_key(current["version"]):
+                    found[entry["name"]] = {"version": version, "targets": [place]}
+                elif version_key(version) == version_key(current["version"]):
+                    current["targets"].append(place)
+    return found
+
+
+def newest(api, formula):
+    """The newest stable release of a formula and its versioned siblings, disabled ones aside."""
+    best = None
+    for name in [formula, *api.get(formula).get("versioned_formulae", [])]:
+        try:
+            document = api.get(name)
+        except Unavailable:
+            continue
+        version = (document.get("versions") or {}).get("stable")
+        if document.get("disabled") or not isinstance(version, str) or version_key(version) is None:
+            continue
+        if best is None or version_key(version) > version_key(best):
+            best = version
+    if best is None:
+        raise Unavailable(f"Homebrew ships no stable release of {formula}")
+    return best
+
+
+def stale_dependencies(catalogues, formulae, api):
+    rows = []
+    for artifact, published in sorted(published_versions(catalogues).items()):
+        if artifact not in formulae:
+            continue
+        latest = newest(api, formulae[artifact])
+        if version_key(published["version"]) < version_key(latest):
+            rows.append(
+                {
+                    "artifact": artifact,
+                    "version": published["version"],
+                    "formula": formulae[artifact],
+                    "homebrew": latest,
+                    "targets": sorted(published["targets"]),
+                }
+            )
+    return rows
+
+
+def issue_title(row):
+    return f"Stale PHP dependency: {row['artifact']} {row['version']}, Homebrew ships {row['homebrew']}"
+
+
+def issue_body(row):
+    return "\n\n".join(
+        [
+            f"The PHP packages for {', '.join(row['targets'])} are built from {row['artifact']} "
+            f"{row['version']}, while Homebrew's `{row['formula']}` ships {row['homebrew']}.",
+            "static-php-cli chooses this version: its recipe pins it, or its pattern misses the newer "
+            "release. Publication is not blocked, so PHP's own releases keep shipping.",
+            "Check whether a newer static-php-cli release resolves it, then raise `spc.version` in "
+            "`.github/config/php.json`. If the gap is intended, close this issue: it is opened once "
+            "for each pair of versions.",
+        ]
+    )
+
+
+def report_stale(rows, issues):
+    """Open one issue per stale dependency and version pair that never had one, open or closed."""
+    if not rows:
+        return []
+    issues.ensure_label()
+    existing = issues.titles()
+    opened = []
+    for row in rows:
+        title = issue_title(row)
+        if title not in existing:
+            issues.open(title, issue_body(row))
+            opened.append(title)
+    return opened

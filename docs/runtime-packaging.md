@@ -57,6 +57,15 @@ concurrency group, described with the
   pins lower. Git artifacts carry no comparable version and are left out. A wanted
   downgrade passes only when `downgrades` in `php.json` names the artifact with that
   exact version.
+  After each publication, a separate job compares the oldest published version of
+  each artifact with the newest stable release of the Homebrew formula that
+  `homebrew` in `php.json` maps it to, its versioned formulae included. Each
+  artifact behind opens one issue labelled `stale-dependency`, once for each pair
+  of versions, closed ones included. The report never blocks publication: SPC pins
+  some dependencies on purpose, and PHP's own releases must keep shipping. An
+  artifact SPC locks without a version is read from its file name, and SQLite,
+  whose file name encodes its version as digits only, stays out of the report
+  until SPC locks one.
   SPC sends `GITHUB_TOKEN` to some hosts outside GitHub, compiler-rt's download
   among them, so only the doctor and the main download receive it.
   Linux PHP is compiled by Zig against glibc 2.17 symbols, so it runs on any glibc

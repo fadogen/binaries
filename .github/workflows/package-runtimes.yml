@@ -288,3 +288,26 @@ jobs:
           R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
         run: uv run --locked --no-dev python .github/scripts/package-runtimes.py publish-metadata
+
+  stale:
+    name: Report PHP dependencies older than Homebrew
+    needs: [plan, publish]
+    if: always() && inputs.php && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-uv
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: runtime-plan
+      # A stale dependency never blocks publication: SPC pins some on purpose,
+      # and PHP's own security releases must keep shipping.
+      - name: Open one issue per newly stale dependency
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: uv run --locked --no-dev python .github/scripts/package-runtimes.py report-stale --repository "$REPOSITORY"
