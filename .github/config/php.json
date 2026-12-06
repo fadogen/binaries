@@ -94,5 +94,6 @@
     "libsodium": "ISC",
     "ncurses": "X11-distribute-modifications-variant",
     "onig": "BSD-2-Clause"
-  }
+  },
+  "downgrades": {}
 }

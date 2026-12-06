@@ -297,5 +297,52 @@ class PhpInputTests(unittest.TestCase):
                     source_snapshot(downloads)
 
 
+class DowngradeTests(unittest.TestCase):
+    def test_locked_versions_order_whatever_their_spelling(self):
+        from runtime_packages.php import version_key
+
+        ordered = [
+            ["3.2.17RC1", "3.2.17", "3.2.18-alpha", "3.2.18b2", "3.2.18"],
+            ["release-77-1", "release-78-2"],
+            ["curl-8_9_0", "curl-8_23_0"],
+            ["VER-2-14-3", "VER-2-15-0"],
+            ["7.1.2-9", "7.1.2-37"],
+            ["v1.19", "1.19.1"],
+        ]
+        for versions in ordered:
+            with self.subTest(versions=versions):
+                keys = [version_key(version) for version in versions]
+                self.assertEqual(keys, sorted(keys))
+                self.assertEqual(len(set(keys)), len(keys))
+        self.assertEqual(version_key("1.19.0"), version_key("v1.19"))
+        self.assertIsNone(version_key("main"))
+
+    def check(self, version, published, *, downgrades=None, git=False):
+        from runtime_packages.php import check_downgrades
+
+        lock = [("icu", "source", None, {"cache_type": "git" if git else "archive"})]
+        sources = [{"name": "icu", "kind": "source", "version": version, "sha256": "a" * 64}]
+        package = {"downgrades": downgrades or {}}
+        check_downgrades(
+            package, lock, sources, [{"name": "icu", "url": "u", "sha256": "b" * 64} | published]
+        )
+
+    def test_an_older_artifact_fails_unless_php_json_names_it(self):
+        with self.assertRaisesRegex(ValueError, "icu release-77-1 is older than the published release-79-1"):
+            self.check("release-77-1", {"version": "release-79-1"})
+        with self.assertRaisesRegex(ValueError, "Cannot order icu"):
+            self.check("main", {"version": "release-79-1"})
+        self.check("release-77-1", {"version": "release-79-1"}, downgrades={"icu": "release-77-1"})
+        for version, published in [
+            ("release-79-1", {"version": "release-79-1"}),
+            ("release-80-1", {"version": "release-79-1"}),
+            ("release-77-1", {}),
+            (None, {"version": "release-79-1"}),
+        ]:
+            with self.subTest(version=version, published=published):
+                self.check(version, published)
+        self.check("dev-main+073dd79", {"version": "dev-main+ffffff0"}, git=True)
+
+
 if __name__ == "__main__":
     unittest.main()

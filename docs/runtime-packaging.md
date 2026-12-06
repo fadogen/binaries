@@ -50,6 +50,13 @@ concurrency group, described with the
   for 1.19.1 while ftp.gnu.org was unreachable. An unreachable dependency site fails
   the preparation step, the target keeps its published package, and the next run
   retries. Compilation then reads only the snapshot.
+  No locked version may move backwards. Preparation compares each artifact with the
+  version the target's published package lists in its `sources`, and fails, naming
+  both versions, when the new one is older: a lagging mirror, an SPC pattern that
+  falls back to an older release, as ICU 77 stood in for 79, or an SPC release that
+  pins lower. Git artifacts carry no comparable version and are left out. A wanted
+  downgrade passes only when `downgrades` in `php.json` names the artifact with that
+  exact version.
   SPC sends `GITHUB_TOKEN` to some hosts outside GitHub, compiler-rt's download
   among them, so only the doctor and the main download receive it.
   Linux PHP is compiled by Zig against glibc 2.17 symbols, so it runs on any glibc
