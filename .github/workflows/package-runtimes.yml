@@ -238,7 +238,12 @@ jobs:
     needs: [plan, package]
     if: always() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # The utility catalogues share mirrored sources with the service catalogues:
+    # their publications run one at a time. PHP mirrors no source.
+    concurrency:
+      group: ${{ inputs.php && 'binaries-php-publication' || 'binaries-sources' }}
+      cancel-in-progress: false
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-uv
@@ -250,7 +255,7 @@ jobs:
           pattern: runtime-published-${{ github.run_attempt }}-*
           path: dist/runtimes
           merge-multiple: true
-      - name: Switch catalogues, verify remote state, and remove unreferenced archives
+      - name: Mirror sources, switch catalogues, verify remote state, and remove unreferenced objects
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

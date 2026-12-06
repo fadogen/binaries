@@ -79,7 +79,9 @@ def identifies_bytes(url, etag):
     parsed = urlparse(url)
     # A GitHub archive keeps the ETag of its commit, while its top-level directory follows the
     # repository's current name: a rename or a transfer changes the bytes under the same ETag.
-    archive = parsed.hostname == "api.github.com" and re.search(r"/(?:tarball|zipball)/", parsed.path)
+    archive = (parsed.hostname == "api.github.com" and re.search(r"/(?:tarball|zipball)/", parsed.path)) or (
+        parsed.hostname == "github.com" and "/archive/" in parsed.path
+    )
     return not (archive or parsed.hostname == "codeload.github.com")
 
 
@@ -138,6 +140,8 @@ class SourceCache:
             for source in package["components"]:
                 if "url" in source:
                     retained.update([f"{digest(source['url'])}.json", f"{source['sha256']}.tar.gz"])
+            for source in package.get("corresponding_sources", []):
+                retained.update([f"{digest(source['upstream'])}.json", f"{source['sha256']}.tar.gz"])
         for path in self.directory.iterdir():
             if re.fullmatch(r"[a-f0-9]{64}\.(?:json|tar\.gz)", path.name) and path.name not in retained:
                 path.unlink()

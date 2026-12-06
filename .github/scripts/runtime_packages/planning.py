@@ -5,6 +5,7 @@ from urllib.request import urlopen
 
 from native_packages.build import packager_digest as native_packager_digest
 from native_packages.common import digest, file_digest
+from native_packages.copyleft import HomebrewSources, copyleft, source
 from native_packages.homebrew import FormulaAPI, version_key
 from native_packages.planning import archive_name, fingerprint, identity
 
@@ -28,12 +29,32 @@ def composer_source(cache):
     return {"name": "composer", "version": release["version"], **cache.source(url, expected=checksum)}
 
 
+def declared_sources(tool, license, cache, *, tag=None):
+    """The source a tool outside Homebrew must mirror under the license it declares.
+
+    Typesense is the only copyleft one: its source is the tree of the release
+    tag, which GitHub archives and the plan hashes.
+    """
+    if not copyleft(license, tool):
+        return []
+    if tool != "typesense":
+        raise ValueError(f"No source release configured for {tool} under {license}")
+    url = f"https://github.com/typesense/typesense/archive/refs/tags/{tag}.tar.gz"
+    return [source(tool, url, cache.source(url)["sha256"])]
+
+
 def plan(config, cache, *, tools=None):
     cache, api = SourceCache(cache), FormulaAPI()
+    homebrew_sources = HomebrewSources(api)
     tools = list(config["tools"] if tools is None else tools)
     if not tools or not set(tools).issubset(config["tools"]):
         raise ValueError("Unknown or empty runtime selection")
-    packages = []
+    # Only Homebrew publishes an SPDX expression; every other tool declares its own.
+    licenses = config.get("licenses", {})
+    for tool in config["tools"]:
+        if tool not in {"garage", "sshpass"} and not isinstance(licenses.get(tool), str):
+            raise ValueError(f"No license declared for {tool} in the runtime configuration")
+    packages, declared = [], {}
     for tool in tools:
         universal = tool in {"composer", "reverb"}
         targets = [{"os": "any", "arch": "any", "runner": "ubuntu-24.04"}] if universal else config["targets"]
@@ -43,15 +64,22 @@ def plan(config, cache, *, tools=None):
             package = {"service": tool, **target, "packager": packager_digest()}
             if tool in {"garage", "sshpass"}:
                 formula = api.get(tool)
+                components = api.closure(tool, target["tags"])
                 package.update(
                     engine="homebrew",
                     formula=tool,
                     version=formula["versions"]["stable"],
-                    components=api.closure(tool, target["tags"]),
+                    components=components,
+                    corresponding_sources=homebrew_sources.closure(components, target["tags"]),
                 )
             elif tool == "composer":
                 component = composer_source(cache)
-                package.update(engine="phar", version=component["version"], components=[component])
+                package.update(
+                    engine="phar",
+                    version=component["version"],
+                    components=[component],
+                    corresponding_sources=declared_sources(tool, licenses[tool], cache),
+                )
             elif tool == "typesense":
                 release = get_json("https://api.github.com/repos/typesense/typesense/releases/latest")
                 version = stable_release(release)
@@ -70,6 +98,12 @@ def plan(config, cache, *, tools=None):
                         {"name": "license", **cache.source(notice)},
                     ],
                 )
+                # A GitHub archive is downloaded again on every hash, so each release is hashed once.
+                if release["tag_name"] not in declared:
+                    declared[release["tag_name"]] = declared_sources(
+                        tool, licenses[tool], cache, tag=release["tag_name"]
+                    )
+                package["corresponding_sources"] = declared[release["tag_name"]]
             else:
                 repository = config["reverb_repository"]
                 commit = get_json(f"https://api.github.com/repos/{repository}/commits/main")["sha"]
@@ -81,6 +115,7 @@ def plan(config, cache, *, tools=None):
                     engine="composer",
                     version=reverb["version"].removeprefix("v"),
                     components=[component, composer_source(cache)],
+                    corresponding_sources=declared_sources(tool, licenses[tool], cache),
                 )
             version_key(package["version"])
             package["major"] = package["version"].split(".")[0]

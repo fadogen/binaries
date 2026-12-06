@@ -101,8 +101,14 @@ class WindowsPlanTests(unittest.TestCase):
                 "windows",
             ]
         )
+        self.hashed = []
+
+        def digest_of(url):
+            self.hashed.append(url)
+            return "f" * 64
+
         with redirect_stdout(io.StringIO()):
-            cli.plan(arguments, sources=resolver)
+            cli.plan(arguments, sources=resolver, digest_of=digest_of)
         return read_json(self.directory / "plan.json")
 
     def test_lagging_vendor_keeps_the_published_archive_without_a_rebuild(self):
@@ -116,6 +122,19 @@ class WindowsPlanTests(unittest.TestCase):
         self.assertEqual(document["lagging"][0]["homebrew"], "8.12.0")
         self.assertEqual(document["unavailable"], [])
         self.assertEqual(document["selected"], ["redis-8-windows-x86_64"])
+        # The port ships binaries only: its source is the upstream release it lags at, hashed here.
+        self.assertEqual(
+            package["corresponding_sources"],
+            [
+                {
+                    "name": "redis",
+                    "file": "redis-8.10.3.tar.gz",
+                    "upstream": "https://download.redis.io/releases/redis-8.10.3.tar.gz",
+                    "sha256": "f" * 64,
+                }
+            ],
+        )
+        self.assertEqual(self.hashed, ["https://download.redis.io/releases/redis-8.10.3.tar.gz"])
 
         write_json(
             self.directory / "metadata/metadata-services-windows-x86_64.json",

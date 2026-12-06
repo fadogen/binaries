@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from .common import file_digest, read_json, write_json
+from .copyleft import CATALOGUE, SOURCE_KEY, attach, fetch_verified, mirror, source_key, source_keys
 from .planning import merge_results, reconcile_catalogue
 
 SERVICE_ARCHIVE = re.compile(
@@ -31,7 +32,20 @@ def archive_references(metadata):
                 ):
                     raise ValueError(f"Invalid archive reference: {target}/{service}/{major}")
                 references.add(version["filename"])
+                references |= source_keys(version)
     return references
+
+
+def current_record(metadata, package):
+    """The published entry built from the package's planned inputs, if any."""
+    versions = metadata.get(f"{package['os']}-{package['arch']}", {}).get(package["service"], {})
+    entry = versions.get(package["major"]) if isinstance(versions, dict) else None
+    return entry if isinstance(entry, dict) and entry.get("deps") == package["deps"] else None
+
+
+def preview_catalogue(metadata, results, plan, config):
+    """The catalogue a publication would write, assuming every planned source mirrors."""
+    return attach(reconcile_catalogue(metadata, results, plan, config), plan["packages"], current_record)
 
 
 class Store:
@@ -104,6 +118,51 @@ class Store:
         if result.returncode:
             raise RuntimeError(f"Archive upload failed: {result.stderr.strip()}")
 
+    def download(self, url, checksum, directory):
+        return fetch_verified(url, checksum, directory)
+
+    def put_source(self, entry):
+        """Upload one verified upstream source under its content-addressed key."""
+        key = source_key(entry)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = self.download(entry["upstream"], entry["sha256"], temporary)
+            checksum = base64.b64encode(bytes.fromhex(entry["sha256"])).decode()
+            result = self.invoke(
+                [
+                    "s3api",
+                    "put-object",
+                    "--bucket",
+                    self.bucket,
+                    "--key",
+                    key,
+                    "--body",
+                    str(path),
+                    "--checksum-algorithm",
+                    "SHA256",
+                    "--checksum-sha256",
+                    checksum,
+                ]
+            )
+        if result.returncode:
+            raise RuntimeError(f"Source upload failed: {key}: {result.stderr.strip()}")
+
+    def remove_unreferenced_sources(self, keys):
+        """Delete the mirrored sources that no catalogue of the bucket lists anymore.
+
+        Sources are shared by every pipeline, so references are read from every
+        catalogue in `keys`, a listing taken after this run published its own.
+        A catalogue deleted since then lists nothing and reads as empty.
+        """
+        catalogues = sorted(key for key in keys if CATALOGUE.fullmatch(key))
+        with tempfile.TemporaryDirectory() as temporary:
+            self.fetch_catalogues(catalogues, temporary)
+            referenced = set()
+            for name in catalogues:
+                referenced |= source_keys(read_json(Path(temporary) / name))
+        obsolete = sorted(key for key in keys - referenced if SOURCE_KEY.fullmatch(key))
+        self.delete_keys(obsolete)
+        return obsolete
+
     def publish_metadata(self, directory, *, pattern="metadata-services-*.json"):
         for path in sorted(Path(directory).glob(pattern)):
             original = path.with_suffix(".json.orig")
@@ -129,13 +188,24 @@ class Store:
                 raise RuntimeError(f"Metadata upload failed: {result.stderr.strip()}")
 
     def reconcile_metadata(self, config, plan, results):
-        """Reconcile the complete remote catalogue, then delete only unreferenced service objects."""
+        """Reconcile the complete remote catalogue, then delete only unreferenced service objects.
+
+        Sources are mirrored before any catalogue refers to them. A package whose
+        sources cannot be mirrored keeps its published entry and is reported.
+        """
         targets = [f"{target['os']}-{target['arch']}" for target in config["targets"]]
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             self.fetch_metadata(targets, directory)
             before = {target: read_json(directory / f"metadata-services-{target}.json") for target in targets}
-            after = reconcile_catalogue(before, results, plan, config)
+            after, unmirrored = mirror(
+                self,
+                self.list_keys(),
+                plan["packages"],
+                results,
+                lambda accepted: reconcile_catalogue(before, accepted, plan, config),
+                current_record,
+            )
             references = archive_references(after)
             for target, metadata in after.items():
                 write_json(directory / f"metadata-services-{target}.json", metadata)
@@ -159,13 +229,18 @@ class Store:
             )
             obsolete_archives = sorted(key for key in keys - references if SERVICE_ARCHIVE.fullmatch(key))
             # Remove retired references first. A partial catalogue deletion must
-            # fail before any archive can be removed.
+            # fail before any archive or source can be removed.
             self.delete_keys(retired_catalogues)
             self.delete_keys(obsolete_archives)
+            obsolete_sources = self.remove_unreferenced_sources(
+                keys - set(retired_catalogues) - set(obsolete_archives)
+            )
         return {
             "catalogues": len(targets),
             "deleted_catalogues": len(retired_catalogues),
             "deleted_archives": len(obsolete_archives),
+            "deleted_sources": len(obsolete_sources),
+            "unmirrored": unmirrored,
         }
 
     def list_keys(self):

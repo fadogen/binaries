@@ -56,7 +56,8 @@ class CommandTests(unittest.TestCase):
         with patch.object(cli, "store", return_value=remote):
             self.invoke(["publish-metadata", "--plan", "plan.json", "--receipts", "receipts"])
         self.assertIn(retained, remote.objects)
-        self.assertEqual(remote.get_counts[catalogue_key("linux-arm64")], 2)
+        # Read, read back after publication, then read again by the source cleanup.
+        self.assertEqual(remote.get_counts[catalogue_key("linux-arm64")], 3)
         self.assertEqual(read_json(incomplete), {})
         self.assertFalse((self.directory / catalogue_key("linux-arm64")).exists())
 

@@ -10,18 +10,19 @@ from pathlib import Path
 
 from native_packages.build import build, packager_digest
 from native_packages.common import digest, file_digest, read_json, write_json
+from native_packages.copyleft import HomebrewSources, fetch_bytes, vendor_sources
 from native_packages.homebrew import FormulaAPI, Retired, Unavailable
 from native_packages.lifecycle import IssueTracker, maintained, report_retired, retired
 from native_packages.planning import (
     fingerprint,
     identity,
     make_matrix,
-    reconcile_catalogue,
     validate_receipt,
 )
 from native_packages.smoke import verify
-from native_packages.storage import Store
+from native_packages.storage import Store, preview_catalogue
 from native_packages.vendor import VendorSources, build_windows, verify_windows
+from runtime_packages.sources import SourceCache
 
 CONFIG = Path(__file__).resolve().parent.parent / "config/services.json"
 
@@ -33,14 +34,28 @@ def load_metadata(folder):
     }
 
 
-def plan(args, *, sources=None, today=None):
+def vendor_licenses(config):
+    """Vendor archives carry no SPDX expression: each vendor target declares one per service."""
+    for target in config["targets"]:
+        if target["engine"] == "homebrew":
+            continue
+        declared = target.get("licenses", {})
+        for service in config["services"]:
+            if service not in target.get("exclude", []) and not isinstance(declared.get(service), str):
+                raise ValueError(f"No license declared for {service} on {target['os']}-{target['arch']}")
+
+
+def plan(args, *, sources=None, today=None, fetch=fetch_bytes, digest_of=None):
     config = read_json(CONFIG)
+    vendor_licenses(config)
     today = today or datetime.now(UTC).date()
     documents = None
     if args.api_directory:
         documents = {path.stem: read_json(path) for path in Path(args.api_directory).glob("*.json")}
     api = FormulaAPI(documents=documents)
     sources = sources or VendorSources()
+    homebrew_sources = HomebrewSources(api, fetch=fetch)
+    digest_of = digest_of or (lambda url: SourceCache(args.source_cache).source(url)["sha256"])
     metadata = load_metadata(args.metadata)
     packages, unavailable, lagging, lifecycle = [], [], [], []
     for service, majors in config["services"].items():
@@ -79,6 +94,9 @@ def plan(args, *, sources=None, today=None):
                 try:
                     if target["engine"] == "homebrew":
                         package["components"] = api.closure(formula["name"], target["tags"])
+                        package["corresponding_sources"] = homebrew_sources.closure(
+                            package["components"], target["tags"]
+                        )
                     else:
                         # The vendor may publish after Homebrew: keep its newest
                         # existing archive of the major until it catches up.
@@ -94,6 +112,9 @@ def plan(args, *, sources=None, today=None):
                                 {"id": identity(package), "homebrew": package["version"], **source}
                             )
                         package.update(version=source.pop("version"), source=source, components=[])
+                        package["corresponding_sources"] = vendor_sources(
+                            service, package["version"], target["licenses"][service], formula, digest_of
+                        )
                 except Unavailable as error:
                     unavailable.append({"id": identity(package), "reason": str(error)})
                     continue
@@ -212,7 +233,7 @@ def verify_command(args):
 def update_metadata(args):
     """Write a local preview; publication always reads a fresh remote catalogue."""
     before = load_metadata(args.metadata)
-    after = reconcile_catalogue(before, read_receipts(args.receipts), read_json(args.plan), read_json(CONFIG))
+    after = preview_catalogue(before, read_receipts(args.receipts), read_json(args.plan), read_json(CONFIG))
     for target in before.keys() - after.keys():
         (Path(args.metadata) / f"metadata-services-{target}.json").unlink()
     for target, metadata in after.items():
@@ -230,6 +251,9 @@ def read_receipts(directory):
 def publish_metadata(args):
     report = store().reconcile_metadata(read_json(CONFIG), read_json(args.plan), read_receipts(args.receipts))
     print(json.dumps(report, indent=2))
+    if report["unmirrored"]:
+        # Everything else is published: the packages listed keep their entries.
+        raise RuntimeError(f"Sources not mirrored: {', '.join(sorted(report['unmirrored']))}")
 
 
 def store():
@@ -269,6 +293,9 @@ def parser():
     planning.add_argument("--os", choices=["darwin", "linux", "windows"])
     planning.add_argument("--arch", choices=["arm64", "x86_64"])
     planning.add_argument("--force", nargs="*", default=[])
+    planning.add_argument(
+        "--source-cache", default=".cache/sources", help="Where vendor source releases are hashed"
+    )
     planning.set_defaults(handler=plan)
     packaging = commands.add_parser("build")
     packaging.add_argument("--plan", required=True)

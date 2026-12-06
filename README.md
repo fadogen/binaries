@@ -132,6 +132,13 @@ outside its scope. `update-metadata` provides a local preview without deleting o
 GitHub stores small plans, receipts and test evidence for seven days, not the
 runtime archives or a permanent multi-gigabyte cache.
 
+Every package under a GPL, LGPL or AGPL license, and every such library in a
+Homebrew closure, has its corresponding source mirrored on binaries.fadogen.app under
+`sources/<sha256>/<file>`: the upstream archive, and for Homebrew the formula file
+with its patches and resources. Each catalogue entry lists them under `sources`, and
+the publisher uploads them before any catalogue refers to them, then deletes those no
+catalogue lists anymore. See [corresponding sources](docs/native-packaging.md#corresponding-sources).
+
 Pull requests run Unix packaging and runtime qualification without signing secrets,
 R2 writes or attestations. Windows keeps its existing vendor downloader and adds ZIP
 integrity, required executable and PE x64 checks. **These are structural checks, not
