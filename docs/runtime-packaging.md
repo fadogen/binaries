@@ -18,6 +18,9 @@ disjoint object namespaces; services retain their own namespace.
 - Composer uses its official PHAR and SHA-256. Typesense uses its official HTTPS
   archives. Typesense does not expose an independent SHA-256 release manifest;
   the resolver hashes its HTTPS response and the builder checks those frozen bytes.
+  The archive carries the server alone, so the plan adds `LICENSE.txt` from the
+  source tree at the release tag, hashed the same way, and the builder ships it as
+  `LICENSE` at the package root. A plan without it is refused.
 - Reverb retains its Laravel application, dependency lock and tests in
   `fadogen/laravel-reverb`. Binaries installs the exact committed lock and audits
   production dependencies before assembling the package. It never publishes a

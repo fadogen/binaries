@@ -49,6 +49,10 @@ def assemble_runtime(package, root, cache, *, signing_identity="-", keychain=Non
         if not executable.is_file():
             raise ValueError("Typesense archive has no root executable")
         executable.chmod(0o755)
+        notices = [row for row in package["components"] if row["name"] == "license"]
+        if len(notices) != 1:
+            raise ValueError("Typesense plan must carry exactly one license text")
+        shutil.copyfile(Downloader(cache).fetch(notices[0]["url"], notices[0]["sha256"]), root / "LICENSE")
         if package["os"] == "darwin":
             relocate_macho(root, {})
             sign_macho(root, signing_identity, keychain)
