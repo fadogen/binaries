@@ -88,8 +88,11 @@ class SourceCache:
         content = self.directory / f"{checksum}.tar.gz" if re.fullmatch(r"[a-f0-9]{64}", checksum) else None
         valid = content is not None and content.is_file() and checksum == file_digest(content)
         headers = {}
-        if valid and previous.get("etag"):
-            headers["If-None-Match"] = previous["etag"]
+        etag = previous.get("etag")
+        # Only a strong validator promises the same bytes. A weak one, such as the W/ ETag of
+        # a GitHub archive, survives a repository rename that changes the archive's prefix.
+        if valid and etag and not etag.startswith("W/"):
+            headers["If-None-Match"] = etag
 
         def download():
             temporary = index.with_suffix(".part")
