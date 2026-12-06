@@ -12,7 +12,7 @@ packager and publisher; PHP reuses its verification and publication workflow.
 | --- | --- | --- | --- | --- |
 | MariaDB | 10, 11, 12 | Homebrew | Homebrew | MariaDB archive |
 | MySQL | 8, 9 | Homebrew | Homebrew | Oracle archive |
-| PostgreSQL | 14–18 | Homebrew | Homebrew | EnterpriseDB archive |
+| PostgreSQL | 14-18 | Homebrew | Homebrew | EnterpriseDB archive |
 | Redis | 8 | Homebrew | Homebrew | Existing community source |
 | Valkey | 9 | Homebrew | Homebrew | Unavailable |
 
@@ -21,6 +21,17 @@ published formula within each configured major: MySQL 8 can resolve to `mysql@8.
 even when the unversioned formula has moved to a different major. Missing bottles
 are reported as unavailable; they never trigger a source compilation or remove a
 previously published platform entry.
+
+Every catalogue entry carries `endOfLife`: the date Homebrew deprecates the formula
+serving the major, which announces the end of upstream support, or `null` when none
+is announced. When Homebrew stops maintaining a major, because every formula serving
+it is disabled or none is left while a newer major is maintained, the plan records
+the major as retired instead of failing. Nothing is rebuilt: the published archives
+stay served on every platform, frozen at their last version and dated. A production
+run opens one GitHub issue per retired major, labelled `end-of-life`, and never opens
+it again, even once closed. Removing the major from `services.json` withdraws its
+archives on the next run. A major above every maintained formula is still reported
+as unavailable, being either unreleased or misconfigured.
 
 The service matrix drops Intel Macs. Fadogen's intended macOS baseline is 27;
 packaging currently uses the standard ARM64 macOS 26 runner and selects an older

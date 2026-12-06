@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from .common import file_digest, read_json, write_json
-from .planning import merge_results, prune_metadata
+from .planning import merge_results, reconcile_catalogue
 
 SERVICE_ARCHIVE = re.compile(
     r"(?:mariadb|mysql|postgresql|redis|valkey)-[0-9]+(?:\.[0-9]+)+"
@@ -128,14 +128,14 @@ class Store:
             if result.returncode:
                 raise RuntimeError(f"Metadata upload failed: {result.stderr.strip()}")
 
-    def reconcile_metadata(self, config, packages, results):
+    def reconcile_metadata(self, config, plan, results):
         """Reconcile the complete remote catalogue, then delete only unreferenced service objects."""
         targets = [f"{target['os']}-{target['arch']}" for target in config["targets"]]
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             self.fetch_metadata(targets, directory)
             before = {target: read_json(directory / f"metadata-services-{target}.json") for target in targets}
-            after = prune_metadata(merge_results(before, results, packages), config)
+            after = reconcile_catalogue(before, results, plan, config)
             references = archive_references(after)
             for target, metadata in after.items():
                 write_json(directory / f"metadata-services-{target}.json", metadata)

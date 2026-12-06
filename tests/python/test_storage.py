@@ -124,7 +124,9 @@ class CatalogueTests(unittest.TestCase):
         result = {**built, "sha256": "c" * 64, "verified_sha256": "c" * 64}
         if replacement:
             self.store.objects[built["filename"]] = "new archive already published"
-        return self.store.reconcile_metadata(self.config, [built], [result] if replacement else [])
+        return self.store.reconcile_metadata(
+            self.config, {"packages": [built], "lifecycle": []}, [result] if replacement else []
+        )
 
     def test_success_replaces_the_archive_and_keeps_the_other_platform(self):
         self.reconcile(replacement=True)
@@ -247,7 +249,7 @@ class CatalogueTests(unittest.TestCase):
         built = package()
         receipt = {**built, "sha256": "c" * 64, "verified_sha256": "c" * 64}
         with self.assertRaisesRegex(RuntimeError, "missing"):
-            self.store.reconcile_metadata(self.config, [built], [receipt])
+            self.store.reconcile_metadata(self.config, {"packages": [built], "lifecycle": []}, [receipt])
         self.assertEqual(self.store.deleted_batches, [])
         self.assertIn(self.old, self.store.objects)
 

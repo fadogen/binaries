@@ -4,6 +4,7 @@ import re
 from copy import deepcopy
 
 from .common import digest
+from .lifecycle import apply_lifecycle
 
 
 def fingerprint(package):
@@ -103,3 +104,9 @@ def prune_metadata(metadata, config):
             if supported:
                 retained[key][service] = supported
     return retained
+
+
+def reconcile_catalogue(metadata, results, plan, config):
+    """The catalogue a plan publishes: verified receipts, support ends, configured scope."""
+    merged = merge_results(metadata, results, plan["packages"])
+    return prune_metadata(apply_lifecycle(merged, plan["lifecycle"]), config)

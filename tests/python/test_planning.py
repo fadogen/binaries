@@ -62,7 +62,7 @@ class HomebrewTests(unittest.TestCase):
         self.assertEqual(api.resolve("mysql", "8")["name"], "mysql@8.4")
         self.assertEqual(api.resolve("mysql", "9")["name"], "mysql@9.7")
         with self.assertRaises(Unavailable):
-            api.resolve("mysql", "7")
+            api.resolve("mysql", "30")
 
     def test_runtime_closure_uses_target_variation_without_build_tools(self):
         doc = formula("server", "1.0", deps=["openssl@3"])
