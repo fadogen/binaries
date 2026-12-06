@@ -38,10 +38,12 @@ publication jobs also share one concurrency group, described with the
   resolution also takes pre-releases. Required
   dependency downloads use upstream prebuilt libraries where available. The
   download selection excludes suggestions, matching the build's extension set.
-  SPC's own source mirror remains available when a dependency site is unreachable;
-  the resulting bytes are included in the source snapshot before any compilation.
-  Each connection attempt gives up after 20 seconds, so several unreachable hosts,
-  such as ftp.gnu.org, still fit in the preparation step.
+  Downloads never fall back to alternative sources: SPC's default alternative serves
+  repackaged archives that can hold an older release, as when it served libiconv 1.19
+  for 1.19.1 while ftp.gnu.org was unreachable. An unreachable dependency site fails
+  the preparation step, the target keeps its published package, and the next run
+  retries. Each connection attempt gives up after 20 seconds, so the step fails well
+  before its timeout.
   Linux PHP carries the build host's `libcrypt.so.1` in `extensions/` with its
   notice: c-client links it dynamically, not every distribution installs that
   soname, and Fadogen's installer keeps only the executables and `extensions/`.

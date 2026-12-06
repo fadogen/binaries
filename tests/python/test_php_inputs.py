@@ -59,6 +59,10 @@ class PhpInputTests(unittest.TestCase):
         self.assertIn("--without-suggestions", arguments)
         self.assertIn("--shallow-clone", arguments)
 
+    def test_php_download_never_falls_back_to_alternative_sources(self):
+        package = {"version": "8.4.28", "extensions": ["iconv"], "shared_extensions": [], "components": []}
+        self.assertIn("--no-alt", download_arguments("/test/spc", package))
+
     def test_php_build_runs_the_imap_patch_inside_spc(self):
         package = {"extensions": ["imap", "curl"], "shared_extensions": ["xdebug"]}
         arguments = build_arguments("/test/spc", package)
