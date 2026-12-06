@@ -1,5 +1,6 @@
 {
   "tools": ["composer", "garage", "typesense", "sshpass", "reverb"],
+  "licenses": {"composer": "MIT", "typesense": "GPL-3.0-only", "reverb": "MIT"},
   "targets": [
     {"os": "darwin", "arch": "arm64", "runner": "macos-26", "tags": ["arm64_tahoe", "arm64_sequoia", "arm64_sonoma"]},
     {"os": "linux", "arch": "arm64", "runner": "ubuntu-24.04-arm", "tags": ["arm64_linux"]},

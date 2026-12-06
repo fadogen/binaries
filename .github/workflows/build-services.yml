@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - '.github/scripts/native_packages/**'
+      - '.github/scripts/runtime_packages/sources.py'
       - '.github/scripts/package-services.py'
       - '.github/scripts/services-windows-downloader.sh'
       - '.github/config/services.json'
@@ -18,6 +19,7 @@ on:
   pull_request:
     paths:
       - '.github/scripts/native_packages/**'
+      - '.github/scripts/runtime_packages/sources.py'
       - '.github/scripts/package-services.py'
       - '.github/scripts/services-windows-downloader.sh'
       - '.github/config/services.json'
@@ -194,7 +196,14 @@ jobs:
     runs-on: ubuntu-24.04
     needs: [plan, package]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true' }}
-    timeout-minutes: 10
+    # Mirrored sources are shared with the runtime catalogues: every job that
+    # uploads or deletes one runs alone, so a cleanup never reads a catalogue
+    # another publication is about to replace.
+    concurrency:
+      group: binaries-sources
+      cancel-in-progress: false
+    # A first mirror of every source takes minutes; later runs upload new ones only.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-uv
@@ -207,7 +216,7 @@ jobs:
           pattern: published-${{ github.run_attempt }}-*
           path: receipts
           merge-multiple: true
-      - name: Reconcile the published catalogue before removing unreferenced archives
+      - name: Mirror sources, reconcile the published catalogue, then remove unreferenced objects
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

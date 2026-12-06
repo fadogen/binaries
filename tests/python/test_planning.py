@@ -10,11 +10,12 @@ from native_packages.homebrew import FormulaAPI, Unavailable, runtime_dependenci
 from native_packages.planning import archive_name, fingerprint, make_matrix, merge_results, prune_metadata
 
 
-def formula(name, version, *, deps=(), bottles=None, siblings=()):
+def formula(name, version, *, deps=(), bottles=None, siblings=(), license="MIT"):
     return {
         "name": name,
         "versions": {"stable": version},
         "revision": 0,
+        "license": license,
         "versioned_formulae": list(siblings),
         "dependencies": list(deps),
         "bottle": {

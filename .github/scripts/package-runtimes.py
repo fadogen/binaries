@@ -129,7 +129,11 @@ def main():
     packages = document["packages"]
     if args.command == "publish-metadata":
         receipts = [read_json(path) for path in sorted(directory.glob("*.json"))]
-        print(json.dumps(reconcile(store(), packages, receipts, tools=document["tools"])))
+        report = reconcile(store(), packages, receipts, tools=document["tools"])
+        print(json.dumps(report))
+        if report["unmirrored"]:
+            # Everything else is published: the packages listed keep their records.
+            raise RuntimeError(f"Sources not mirrored: {', '.join(sorted(report['unmirrored']))}")
         return
     matches = [row for row in packages if row["id"] == args.id]
     if len(matches) != 1:

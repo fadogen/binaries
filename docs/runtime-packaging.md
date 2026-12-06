@@ -10,7 +10,10 @@ transport as the service publisher. Failed targets retain their published entry;
 successful targets advance independently. An unsuccessful read, upload or readback
 prevents cleanup. Obsolete archives are removed only after all active references
 are checked. Utility and PHP publication use separate concurrency groups and
-disjoint object namespaces; services retain their own namespace.
+disjoint object namespaces; services retain their own namespace. Mirrored sources
+are the one namespace utilities share with services, so the utility and service
+publication jobs also share one concurrency group, described with the
+[corresponding sources](native-packaging.md#corresponding-sources).
 
 ## Choices
 
@@ -20,7 +23,9 @@ disjoint object namespaces; services retain their own namespace.
   the resolver hashes its HTTPS response and the builder checks those frozen bytes.
   The archive carries the server alone, so the plan adds `LICENSE.txt` from the
   source tree at the release tag, hashed the same way, and the builder ships it as
-  `LICENSE` at the package root. A plan without it is refused.
+  `LICENSE` at the package root. A plan without it is refused. Its corresponding
+  source is the GitHub archive of the release tag, hashed at plan time and mirrored
+  on binaries.fadogen.app. Composer and Reverb declare MIT in `runtimes.json`.
 - Reverb retains its Laravel application, dependency lock and tests in
   `fouteox/fadogen-reverb`. Binaries installs the exact committed lock and audits
   production dependencies before assembling the package. It never publishes a

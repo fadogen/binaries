@@ -77,7 +77,8 @@ the current catalogues with HTTP revalidation requested and reads them back befo
 deleting anything. A publication error or a different remote snapshot stops cleanup.
 
 After successful reconciliation, retired platform catalogues are removed, followed
-by recognized service archives no longer referenced by the current catalogues.
+by recognized service archives no longer referenced by the current catalogues, then
+by mirrored sources that no catalogue lists anymore.
 PHP archives, independent utility packages and unrelated bucket objects are outside
 this cleanup. Reconciliation also runs when no package needs rebuilding. There is
 no separate compatibility catalogue or archive-retention period.
@@ -115,6 +116,61 @@ so the maintainer is told once. Withdrawing the archives is the explicit removal
 the major from `services.json`, after which the next reconciliation deletes them like
 any other unreferenced archive. The application must keep a way to install a retired
 major: a project coming back from a container needs the same major to copy its data.
+
+## Corresponding sources
+
+binaries.fadogen.app publishes the corresponding source of every package under a
+GPL, LGPL or AGPL license next to the package, so the source offer never depends on
+an upstream mirror staying online.
+
+A package needs its sources when the SPDX expression of one of its components names
+a GPL, LGPL or AGPL identifier, unless every such identifier carries a
+`WITH GCC-exception-*` clause, which lifts the source obligation of the GCC runtime
+libraries. Each bottle of a Homebrew closure is tested on its own, so an LGPL
+library linked into MariaDB is covered like MariaDB. The test reads the expression
+Homebrew publishes, and a component without one fails its package. Vendor archives
+carry none: the Windows target of `services.json` declares one per service, and
+`runtimes.json` one per utility outside Homebrew. A missing declaration fails the plan.
+
+For a copyleft Homebrew bottle, the plan names:
+
+- the stable source archive, with the checksum the API publishes;
+- the formula file at the API's tap commit, checked against `ruby_source_checksum`,
+  since it carries Homebrew's build flags;
+- the patches the formula applies on the bottle's platform, an external one with its
+  checksum and one from the tap with `local_patch_checksums`;
+- the resources the formula declares, read from the formula file because the API
+  omits them. A resource without a literal url and sha256 fails the package.
+
+Any of them without a checksum fails the package, reported as unavailable, rather
+than mirroring unverified bytes. Windows MariaDB and MySQL name the vendor's source
+release of the archive's version. The Redis port for Windows publishes binaries
+without its Windows changes or build scripts, so its mirrored source is the upstream
+Redis release of the same version, which lacks those changes. A source URL Homebrew
+publishes for the same version keeps Homebrew's checksum; any other is hashed at plan
+time. Libraries a vendor bundles inside its archive, such as those of EnterpriseDB's
+PostgreSQL build, are not examined.
+
+Sources stay out of the package fingerprint, so naming them rebuilds nothing.
+Publication lists them on every catalogue entry built from the plan's inputs, rebuilt
+or not, as `sources`, a list of `{ "name", "url", "sha256" }`: `name` is the
+component the file belongs to and `url` is
+`https://binaries.fadogen.app/sources/<sha256>/<file>`. An entry built from other
+inputs, after a failed rebuild or for a retired major, keeps the sources it was
+published with.
+
+Publication uploads each source the bucket lacks before writing any catalogue,
+after checking its bytes against the planned digest, and R2 checks them again on
+upload. A key already present is never uploaded again, so MariaDB stores its source
+once for every platform. When a source cannot be mirrored, every package needing it
+keeps its published entry and its new archive stays unreferenced; the rest is
+published, then the job fails with the keys it could not mirror.
+
+Sources are shared by the service and utility catalogues. Once a publication has
+read its catalogues back and removed its own obsolete objects, it reads every
+catalogue of the bucket and deletes the `sources/` keys that none lists. The service
+and utility publication jobs share one concurrency group, so no cleanup reads a
+catalogue that another publication is replacing. PHP mirrors no source.
 
 ## Qualification status
 

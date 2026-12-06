@@ -1,5 +1,6 @@
 """R2 failures cannot turn existing publication metadata into an empty catalog."""
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -36,6 +37,17 @@ class MemoryStore(Store):
         self.delete_error = None
         self.list_override = None
         self.on_list = None
+        # Upstream source files by URL; any other URL is unreachable.
+        self.upstream = {}
+
+    def download(self, url, checksum, directory):
+        if url not in self.upstream:
+            raise OSError(f"Unreachable: {url}")
+        path = Path(directory) / "source"
+        path.write_text(self.upstream[url])
+        if hashlib.sha256(self.upstream[url].encode()).hexdigest() != checksum:
+            raise ValueError(f"Source checksum mismatch: {url}")
+        return path
 
     def invoke(self, arguments):
         self.calls.append(arguments)
@@ -200,6 +212,10 @@ class CatalogueTests(unittest.TestCase):
             f"redis-8.0.1-{'a' * 17}-linux-arm64.tar.gz",
         }
         self.store.objects.update(dict.fromkeys(removable | protected, "foreign or archive bytes"))
+        # Source cleanup reads every catalogue of the bucket, foreign ones included.
+        self.store.objects.update(
+            {"metadata-php-darwin-x86_64.json": "{}", "metadata-services-backup.json": "{}"}
+        )
         self.reconcile()
         self.assertTrue(removable.isdisjoint(self.store.objects))
         self.assertTrue(protected.issubset(self.store.objects))
@@ -209,7 +225,8 @@ class CatalogueTests(unittest.TestCase):
         self.store.objects.update(dict.fromkeys(obsolete, "archive"))
         self.reconcile()
         listed = [call for call in self.store.calls if call[1] == "list-objects-v2"]
-        self.assertEqual(len(listed), 3)
+        # One listing before mirroring sources and one after publication, three pages each.
+        self.assertEqual(len(listed), 6)
         self.assertTrue(all("--no-paginate" in call for call in listed))
         self.assertEqual([len(batch) for batch in self.store.deleted_batches], [1000, 1000, 5])
         self.assertTrue(obsolete.isdisjoint(self.store.objects))
