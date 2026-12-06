@@ -12,6 +12,9 @@ from .layout import expose_service, relative_link, repair_links, trim_keg
 from .planning import archive_name
 from .relocate import relocate_elf, relocate_macho, sign_macho
 
+# Recorded in every PROVENANCE.json, so a published archive names where it was built.
+REPOSITORY = "https://github.com/fouteox/fadogen-binaries"
+
 
 def packager_digest():
     folder = Path(__file__).parent
@@ -61,7 +64,7 @@ def assemble(package, root, cache, *, signing_identity="-", keychain=None):
             "deps": package["deps"],
             "packager": package["packager"],
             "relocation": relocation,
-            "repository": "https://github.com/fadogen/binaries",
+            "repository": REPOSITORY,
             "modifications": "Dynamic library paths and runtime layout; SQL launchers; MariaDB installer path quoting.",
         },
     )

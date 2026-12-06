@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from native_packages.archive import create_archive
-from native_packages.build import assemble
+from native_packages.build import REPOSITORY, assemble
 from native_packages.build import packager_digest as native_packager_digest
 from native_packages.common import file_digest, read_json, write_json
 from native_packages.download import Downloader
@@ -140,7 +140,7 @@ def build(package, output, cache, *, signing_identity="-", keychain=None):
                 "inputs": package["components"],
                 "deps": package["deps"],
                 "packager": package["packager"],
-                "repository": "https://github.com/fadogen/binaries",
+                "repository": REPOSITORY,
             },
         )
         archive = output / package["filename"]

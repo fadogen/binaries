@@ -5,5 +5,5 @@
     {"os": "linux", "arch": "arm64", "runner": "ubuntu-24.04-arm", "tags": ["arm64_linux"]},
     {"os": "linux", "arch": "x86_64", "runner": "ubuntu-24.04", "tags": ["x86_64_linux"]}
   ],
-  "reverb_repository": "fadogen/laravel-reverb"
+  "reverb_repository": "fouteox/fadogen-reverb"
 }
