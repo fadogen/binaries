@@ -45,6 +45,14 @@ BUNDLED_LICENSES = re.compile(r"[A-Za-z0-9][^/]*/src/globals/licenses/([A-Za-z0-
 # PHP's license cannot be combined with the GPL or the AGPL. The LGPL can.
 STRONG_COPYLEFT = re.compile(r"A?GPL-[0-9][A-Za-z0-9.+-]*", re.IGNORECASE)
 
+# A version SPC locks reads as its numbers, whatever separates them, then an
+# optional pre-release tag: `v1.2.1`, `curl-8_23_0`, `release-77-1`, `3.2.17RC1`.
+VERSION = re.compile(
+    r"[^0-9]*([0-9]+(?:[._-][0-9]+)*)(?:[._-]?(dev|alpha|beta|pre|rc|a|b)[._-]?([0-9]*))?",
+    re.IGNORECASE,
+)
+PRERELEASES = ["dev", "alpha", "beta", "pre", "rc"]
+
 TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_USER"}
 
 # The recipe owns the toolchain: an inherited selection would change the build.
@@ -153,6 +161,7 @@ def php_plan(config, targets, cache):
                     shared_extensions=config["shared_extensions"],
                     xdebug=xdebug,
                     licenses=config["licenses"],
+                    downgrades=config["downgrades"],
                 )
                 xdebug_url = f"https://xdebug.org/files/xdebug-{xdebug}.tgz"
                 package["components"] = [
@@ -167,10 +176,12 @@ def php_plan(config, targets, cache):
                     spc_source,
                     {
                         "name": "recipe",
+                        # The license table decides whether a build may be published.
                         "sha256": digest(
                             {
                                 "extensions": config["extensions"],
                                 "shared_extensions": config["shared_extensions"],
+                                "licenses": config["licenses"],
                             }
                         ),
                     },
@@ -373,7 +384,54 @@ def environment(package, *, github_token):
     return result
 
 
-def prepare(package, workspace, cache):
+def version_key(version):
+    """An ordering key for a locked version, or None when it holds no number."""
+    match = VERSION.match(version)
+    if not match:
+        return None
+    numbers = [int(part) for part in re.split(r"[._-]", match[1])]
+    while len(numbers) > 1 and numbers[-1] == 0:
+        numbers.pop()
+    tag = (match[2] or "").lower()
+    tag = {"a": "alpha", "b": "beta"}.get(tag, tag)
+    # A release sorts after each of its pre-releases.
+    rank = PRERELEASES.index(tag) if tag else len(PRERELEASES)
+    return tuple(numbers), rank, int(match[3] or 0)
+
+
+def check_downgrades(package, lock, sources, published):
+    """Refuse an artifact older than the one the target's published package was built from.
+
+    Git artifacts carry no comparable version. A downgrade passes only when
+    `downgrades` in php.json names the artifact with that exact version.
+    """
+    git = {name for name, _, _, entry in lock if entry.get("cache_type") == "git"}
+    previous = {
+        entry["name"]: entry["version"]
+        for entry in published or []
+        if isinstance(entry, dict) and isinstance(entry.get("version"), str)
+    }
+    for source in sources:
+        name, version = source["name"], source["version"]
+        if source["kind"] != "source" or name in git or version is None or name not in previous:
+            continue
+        if version == previous[name] or package["downgrades"].get(name) == version:
+            continue
+        old, new = version_key(previous[name]), version_key(version)
+        if old is None or new is None:
+            raise ValueError(f"Cannot order {name} {version} after the published {previous[name]}")
+        if new < old:
+            raise ValueError(
+                f"{name} {version} is older than the published {previous[name]}: "
+                "name it in the downgrades of php.json to accept it"
+            )
+
+
+def prepare(package, workspace, cache, published=None):
+    """Download and check the target's inputs, then describe them as a snapshot.
+
+    `published` lists the sources of the package the target currently serves.
+    """
     if package["packager"] != php_packager_digest():
         raise ValueError("PHP recipe changed after planning")
     workspace = Path(workspace).resolve()
@@ -405,6 +463,7 @@ def prepare(package, workspace, cache):
     names = sorted({name for name, *_ in lock} - set(PINNED_ARTIFACTS.values()))
     check_provenance(package, lock, declared_artifacts(spc, names, workspace, anonymous))
     sources = source_snapshot(workspace / "downloads")
+    check_downgrades(package, lock, sources, published)
     check_pinned_sources(package, sources)
     return resolved_package(package, sources)
 

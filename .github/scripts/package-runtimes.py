@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 from native_packages.common import read_json, write_json
 from native_packages.storage import Store
 from runtime_packages.build import build
-from runtime_packages.catalogues import catalogue_name, selected_packages
+from runtime_packages.catalogues import catalogue_name, previous_record, selected_packages
 from runtime_packages.php import (
     build_native,
     build_windows,
@@ -147,7 +147,8 @@ def main():
     inputs = directory / "inputs" / f"{args.id}.json"
     if args.command == "prepare":
         if package["engine"] == "spc":
-            prepared = prepare(package, args.workspace, args.cache)
+            published = previous_record(package, document["catalogues"]).get("sources")
+            prepared = prepare(package, args.workspace, args.cache, published)
             write_json(inputs, prepared)
             changed = selected_packages([prepared], document["catalogues"], force=document["force"])
             output("should-build", str(bool(changed)).lower())
