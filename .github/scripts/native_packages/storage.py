@@ -123,26 +123,29 @@ class Store:
 
     def put_source(self, entry):
         """Upload one verified upstream source under its content-addressed key."""
-        key = source_key(entry)
         with tempfile.TemporaryDirectory() as temporary:
-            path = self.download(entry["upstream"], entry["sha256"], temporary)
-            checksum = base64.b64encode(bytes.fromhex(entry["sha256"])).decode()
-            result = self.invoke(
-                [
-                    "s3api",
-                    "put-object",
-                    "--bucket",
-                    self.bucket,
-                    "--key",
-                    key,
-                    "--body",
-                    str(path),
-                    "--checksum-algorithm",
-                    "SHA256",
-                    "--checksum-sha256",
-                    checksum,
-                ]
-            )
+            self.upload_source(entry, self.download(entry["upstream"], entry["sha256"], temporary))
+
+    def upload_source(self, entry, path):
+        """Upload a source file already checked against its digest, which R2 checks again."""
+        key = source_key(entry)
+        checksum = base64.b64encode(bytes.fromhex(entry["sha256"])).decode()
+        result = self.invoke(
+            [
+                "s3api",
+                "put-object",
+                "--bucket",
+                self.bucket,
+                "--key",
+                key,
+                "--body",
+                str(path),
+                "--checksum-algorithm",
+                "SHA256",
+                "--checksum-sha256",
+                checksum,
+            ]
+        )
         if result.returncode:
             raise RuntimeError(f"Source upload failed: {key}: {result.stderr.strip()}")
 

@@ -113,7 +113,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.should-build == 'true'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.engine == 'spc' && 120 || 25 }}
+    timeout-minutes: ${{ matrix.engine == 'spc' && 90 || 25 }}
     defaults:
       run:
         shell: bash
@@ -145,7 +145,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends patchelf binutils
       - name: Resolve PHP build inputs and skip unchanged compilations
         id: prepare
-        timeout-minutes: 30
+        timeout-minutes: 15
         env:
           PACKAGE_ID: ${{ matrix.id }}
           GH_TOKEN: ${{ github.token }}
@@ -210,6 +210,26 @@ jobs:
           R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
         run: uv run --locked --no-dev python .github/scripts/package-runtimes.py publish-archive --id "$PACKAGE_ID"
+      # Only the publication job writes under sources/, the prefix the shared
+      # cleanup owns. A build hands over the files the bucket lacks.
+      - name: Stage the corresponding sources the bucket lacks
+        if: steps.prepare.outputs.should-build == 'true' && needs.plan.outputs.publish == 'true' && matrix.engine == 'spc'
+        env:
+          PACKAGE_ID: ${{ matrix.id }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+        run: uv run --locked --no-dev python .github/scripts/package-runtimes.py stage-sources --id "$PACKAGE_ID"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.prepare.outputs.should-build == 'true' && needs.plan.outputs.publish == 'true' && matrix.engine == 'spc'
+        with:
+          name: runtime-sources-${{ github.run_attempt }}-${{ matrix.id }}
+          path: dist/php-sources
+          if-no-files-found: ignore
+          compression-level: 0
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.prepare.outputs.should-build == 'true' && needs.plan.outputs.publish == 'true'
         with:
@@ -238,10 +258,10 @@ jobs:
     needs: [plan, package]
     if: always() && needs.plan.result == 'success' && needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
-    # The utility catalogues share mirrored sources with the service catalogues:
-    # their publications run one at a time. PHP mirrors no source.
+    # The utility and PHP catalogues share mirrored sources with the service
+    # catalogues: their publications run one at a time.
     concurrency:
-      group: ${{ inputs.php && 'binaries-php-publication' || 'binaries-sources' }}
+      group: binaries-sources
       cancel-in-progress: false
     timeout-minutes: 45
     steps:
@@ -254,6 +274,11 @@ jobs:
         with:
           pattern: runtime-published-${{ github.run_attempt }}-*
           path: dist/runtimes
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: runtime-sources-${{ github.run_attempt }}-*
+          path: dist/php-sources
           merge-multiple: true
       - name: Mirror sources, switch catalogues, verify remote state, and remove unreferenced objects
         env:

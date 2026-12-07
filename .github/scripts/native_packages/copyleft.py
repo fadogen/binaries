@@ -90,8 +90,11 @@ def source_key(entry):
 
 
 def published(entry):
-    """The catalogue form of a mirrored source."""
-    return {"name": entry["name"], "url": MIRROR + source_key(entry), "sha256": entry["sha256"]}
+    """The catalogue form of a mirrored source, with its version when the plan knows it."""
+    result = {"name": entry["name"], "url": MIRROR + source_key(entry), "sha256": entry["sha256"]}
+    if entry.get("version") is not None:
+        result["version"] = entry["version"]
+    return result
 
 
 def request(url):
@@ -280,6 +283,7 @@ def listed(sources):
             or not url.startswith(MIRROR)
             or match[1] != entry.get("sha256")
             or not isinstance(entry.get("name"), str)
+            or not isinstance(entry.get("version", ""), str)
         ):
             raise ValueError(f"Invalid source reference in a catalogue: {entry}")
         keys.add(match[0])

@@ -1,11 +1,13 @@
 """Compile PHP from frozen sources, reusing SPC's upstream dependency recipes."""
 
 import glob
+import gzip
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -15,6 +17,7 @@ from urllib.request import urlopen
 
 from native_packages.archive import create_archive
 from native_packages.common import digest, file_digest, read_json, run, write_json
+from native_packages.copyleft import SOURCE_KEY, file_name, source_key
 from native_packages.download import Downloader
 from native_packages.planning import archive_name, fingerprint, identity, validate_receipt
 from native_packages.relocate import MACHO, binary_files, relocate_elf, sign_macho
@@ -38,6 +41,9 @@ LINUX_TARGET = "native-native-gnu.2.17"
 # libraries whose archives lack one.
 SPC_SOURCE = "https://github.com/crazywhalecc/static-php-cli/archive/refs/tags/{version}.tar.gz"
 BUNDLED_LICENSES = re.compile(r"[A-Za-z0-9][^/]*/src/globals/licenses/([A-Za-z0-9][A-Za-z0-9._-]*\.txt)")
+
+# PHP's license cannot be combined with the GPL or the AGPL. The LGPL can.
+STRONG_COPYLEFT = re.compile(r"A?GPL-[0-9][A-Za-z0-9.+-]*", re.IGNORECASE)
 
 TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_USER"}
 
@@ -146,6 +152,7 @@ def php_plan(config, targets, cache):
                     extensions=config["extensions"],
                     shared_extensions=config["shared_extensions"],
                     xdebug=xdebug,
+                    licenses=config["licenses"],
                 )
                 xdebug_url = f"https://xdebug.org/files/xdebug-{xdebug}.tgz"
                 package["components"] = [
@@ -441,6 +448,212 @@ def complete_licenses(spc, workspace, env):
             raise ValueError(f"SPC declares no license text for {name}")
 
 
+def combinable_with_php(expression):
+    """Whether a license expression leaves PHP a term it can be combined with.
+
+    An expression is refused when each of its top level alternatives names a GPL
+    or AGPL license outside the GCC runtime exception. A nested alternative is
+    read as a whole, which can only refuse more.
+    """
+    tokens = re.findall(r"[()]|[^\s()]+", expression)
+    alternatives, current, depth = [], [], 0
+    for token in tokens:
+        depth += {"(": 1, ")": -1}.get(token, 0)
+        if depth == 0 and token.upper() == "OR":
+            alternatives.append(current)
+            current = []
+        else:
+            current.append(token)
+    alternatives.append(current)
+
+    def strong(terms):
+        for index, term in enumerate(terms):
+            clause = terms[index + 1 : index + 3]
+            exempt = (
+                len(clause) == 2 and clause[0] == "WITH" and clause[1].lower().startswith("gcc-exception-")
+            )
+            if STRONG_COPYLEFT.fullmatch(term) and not exempt:
+                return True
+        return False
+
+    return not all(strong(terms) for terms in alternatives)
+
+
+def check_licenses(package, workspace):
+    """Name the license of every source artifact and refuse one PHP cannot ship.
+
+    SPC's summary gives the license it declares. Where it declares none, or
+    `Custom`, the license comes from php.json.
+    """
+    artifacts = read_json(Path(workspace) / "buildroot/license/SUMMARY.json").get("artifacts")
+    if not isinstance(artifacts, dict):
+        raise ValueError("SPC dumped no license summary")
+    licenses = {}
+    for source in package["sources"]:
+        name = source["name"]
+        if source["kind"] != "source":
+            continue
+        if not isinstance(artifacts.get(name), dict):
+            raise ValueError(f"SPC dumped no license for {name}")
+        expression = artifacts[name].get("license")
+        if expression in [None, "Custom"]:
+            expression = package["licenses"].get(name)
+        if not isinstance(expression, str) or not expression.strip():
+            raise ValueError(f"No license is known for {name}: declare it in php.json")
+        if not combinable_with_php(expression):
+            raise ValueError(f"{name} is licensed under {expression}, which PHP cannot be combined with")
+        licenses[name] = expression
+    return licenses
+
+
+def checked_out_files(tree):
+    """The files Git checks out in a tree, those of its submodules included.
+
+    SPC initializes only the submodules a source names. Another submodule stays
+    an empty directory that the build cannot read, so it is left out, and one
+    holding files Git did not check out is refused.
+    """
+    names = []
+    for entry in run(["git", "-C", tree, "ls-files", "-z", "--stage", "--recurse-submodules"]).split("\0"):
+        if not entry:
+            continue
+        details, name = entry.split("\t", 1)
+        if details.split(" ", 1)[0] != "160000":
+            names.append(name)
+            continue
+        path = tree / name
+        if path.is_symlink() or (path.exists() and (not path.is_dir() or any(path.iterdir()))):
+            raise ValueError(f"Git tree {tree.name} holds files Git did not check out in submodule {name}")
+    return sorted(names)
+
+
+def tree_archive(tree, prefix, destination):
+    """Write a reproducible tar.gz of the files Git checks out in a tree.
+
+    Submodule files are included. Entries are sorted, owned by root, dated at
+    the epoch and either executable or not, so the same tree yields the same
+    bytes with the same zlib.
+    """
+    tree = Path(tree)
+    names = checked_out_files(tree)
+    if not names:
+        raise ValueError(f"Git tree {tree.name} tracks no file")
+    with (
+        destination.open("wb") as raw,
+        gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=9, mtime=0) as compressed,
+        tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as tar,
+    ):
+        for name in names:
+            path = tree / name
+            status = path.lstat()
+            info = tarfile.TarInfo(f"{prefix}/{name}")
+            if stat.S_ISLNK(status.st_mode):
+                info.type, info.linkname, info.mode = tarfile.SYMTYPE, os.readlink(path), 0o777
+                tar.addfile(info)
+            elif stat.S_ISREG(status.st_mode):
+                info.size, info.mode = status.st_size, 0o755 if status.st_mode & 0o111 else 0o644
+                with path.open("rb") as stream:
+                    tar.addfile(info, stream)
+            else:
+                raise ValueError(f"Git tree {tree.name} holds an unsupported file: {name}")
+    return destination
+
+
+def corresponding_sources(package, workspace, cache):
+    """Gather the complete input of the build under its content-addressed keys.
+
+    Every source artifact SPC downloaded, a Git tree as a reproducible archive,
+    and SPC's own source at its release tag. Prebuilt host tools are not linked
+    into PHP and are left out. Each file lands in `corresponding/` at the path of
+    its key on binaries.fadogen.app.
+    """
+    workspace = Path(workspace).resolve()
+    downloads, directory = workspace / "downloads", workspace / "corresponding"
+    if directory.exists():
+        shutil.rmtree(directory)
+    directory.mkdir()
+    # SPC locks no version for a custom URL.
+    planned = {"php-src": package["version"], "ext-xdebug": package["xdebug"]}
+    entries = []
+
+    def add(name, version, path, file):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}", file):
+            raise ValueError(f"No usable file name for the {name} source: {file}")
+        entry = {"name": name, "version": version, "file": file, "sha256": file_digest(path)}
+        destination = directory / source_key(entry)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, destination)
+        entries.append(entry)
+
+    with tempfile.TemporaryDirectory() as temporary:
+        for name, kind, _, entry in download_lock(downloads):
+            if kind != "source":
+                continue
+            version = entry.get("version") or planned.get(name)
+            if entry["cache_type"] == "git":
+                root = f"{name}-{entry['hash'][:12]}"
+                path = tree_archive(downloads / entry["dirname"], root, Path(temporary) / f"{root}.tar.gz")
+            else:
+                path = downloads / entry["filename"]
+            add(name, version, path, path.name)
+    spc = next(row for row in package["components"] if row["name"] == "spc-source")
+    add(
+        "spc-source",
+        spc["version"],
+        Downloader(cache).fetch(spc["url"], spc["sha256"]),
+        file_name(spc["url"]),
+    )
+    return entries
+
+
+def validate_corresponding_sources(entries):
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("PHP receipt names no corresponding source")
+    keys = set()
+    for entry in entries:
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"name", "version", "file", "sha256"}
+            or not isinstance(entry["name"], str)
+            or not (entry["version"] is None or isinstance(entry["version"], str))
+            or not isinstance(entry["file"], str)
+            or not isinstance(entry["sha256"], str)
+            or not SOURCE_KEY.fullmatch(source_key(entry))
+            or source_key(entry) in keys
+        ):
+            raise ValueError(f"Invalid or duplicate PHP corresponding source: {entry}")
+        keys.add(source_key(entry))
+    if not {"php-src", "spc-source"} <= {entry["name"] for entry in entries}:
+        raise ValueError("PHP corresponding sources omit PHP or SPC")
+
+
+def stage_sources(receipt, workspace, destination, keys):
+    """Copy the corresponding sources the bucket lacks to where the workflow collects them."""
+    validate_corresponding_sources(receipt.get("corresponding_sources"))
+    gathered, destination = Path(workspace).resolve() / "corresponding", Path(destination)
+    staged = []
+    for entry in receipt["corresponding_sources"]:
+        key = source_key(entry)
+        if key in keys:
+            continue
+        if file_digest(gathered / key) != entry["sha256"]:
+            raise ValueError(f"Corresponding source changed after the build: {key}")
+        (destination / key).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(gathered / key, destination / key)
+        staged.append(key)
+    return staged
+
+
+def recipe_commit():
+    """The fadogen-binaries commit whose recipe built the archive."""
+    commit = (
+        os.environ.get("GITHUB_SHA") or run(["git", "-C", Path(__file__).parent, "rev-parse", "HEAD"]).strip()
+    )
+    if not re.fullmatch(r"[a-f0-9]{40}", commit):
+        raise ValueError("Cannot name the commit of the build recipe")
+    return commit
+
+
 def check_pinned_sources(package, sources):
     downloaded = {row["name"]: row["sha256"] for row in sources if row["kind"] == "source"}
     for item in package["components"]:
@@ -474,17 +687,20 @@ def license_arguments(spc, package):
     ]
 
 
-def build_native(package, workspace, output, *, signing_identity="-", keychain=None):
+def build_native(package, workspace, output, cache, *, signing_identity="-", keychain=None):
     if package["packager"] != php_packager_digest():
         raise ValueError("PHP packager changed after planning")
     workspace, output = Path(workspace).resolve(), Path(output).resolve()
     if source_snapshot(workspace / "downloads") != package["sources"]:
         raise ValueError("PHP source bytes changed after preparation")
+    # Gathered before compilation can touch a Git tree.
+    sources = corresponding_sources(package, workspace, cache)
     spc = workspace / "spc"
     env = environment(package, github_token=False)
     subprocess.run(build_arguments(spc, package), cwd=workspace, env=env, check=True)
     subprocess.run(license_arguments(spc, package), cwd=workspace, env=env, check=True)
     complete_licenses(spc, workspace, env)
+    check_licenses(package, workspace)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         root = Path(temporary)
@@ -500,7 +716,10 @@ def build_native(package, workspace, output, *, signing_identity="-", keychain=N
         shutil.copytree(workspace / "buildroot/license", root / "license")
         if package["os"] == "linux":
             relocate_elf(root, {}, package["arch"])
-        write_json(root / "PROVENANCE.json", package)
+        write_json(
+            root / "PROVENANCE.json",
+            package | {"recipe_commit": recipe_commit(), "corresponding_sources": sources},
+        )
         if package["os"] == "darwin":
             sign_macho(root, signing_identity, keychain)
             entitlements = Path(__file__).parent.parent / "entitlements-php.plist"
@@ -525,7 +744,7 @@ def build_native(package, workspace, output, *, signing_identity="-", keychain=N
                 run(["codesign", "--verify", "--strict", binary])
         archive = output / package["filename"]
         create_archive(root, archive, ".")
-    return finish_archive(package, archive)
+    return finish_archive(package, archive) | {"corresponding_sources": sources}
 
 
 def finish_archive(package, archive):
@@ -564,7 +783,7 @@ def build_windows(package, output, cache):
             if len(matches) != 1:
                 raise ValueError("Redis extension archive must contain exactly one DLL")
             (root / "ext/php_redis.dll").write_bytes(archive.read(matches[0]))
-        write_json(root / "PROVENANCE.json", package)
+        write_json(root / "PROVENANCE.json", package | {"recipe_commit": recipe_commit()})
         archive = output / package["filename"]
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zipped:
             for path in sorted(root.rglob("*")):
@@ -578,6 +797,9 @@ def build_windows(package, output, cache):
 
 
 def validate_php_receipt(base, receipt, *, verified=True):
-    expected = resolved_package(base, receipt.get("sources")) if base["engine"] == "spc" else base
+    expected = base
+    if base["engine"] == "spc":
+        expected = resolved_package(base, receipt.get("sources"))
+        validate_corresponding_sources(receipt.get("corresponding_sources"))
     validate_receipt(expected, receipt, verified=verified)
     return expected

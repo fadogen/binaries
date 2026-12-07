@@ -4,10 +4,12 @@ import re
 import tempfile
 from pathlib import Path
 
-from native_packages.common import read_json, write_json
-from native_packages.copyleft import mirror, source_keys
+from native_packages.common import file_digest, read_json, write_json
+from native_packages.copyleft import mirror, source_key, source_keys
+from native_packages.planning import identity
 
 from .catalogues import catalogue_name, merge_catalogues, previous_record
+from .php import validate_php_receipt
 
 
 def references(catalogues):
@@ -37,14 +39,54 @@ def current_record(catalogues, package):
     return record if record.get("deps") == package["deps"] else None
 
 
-def reconcile(store, packages, receipts, *, tools):
+class StagedSources:
+    """Upload a source from the files the build jobs staged, or else from upstream."""
+
+    def __init__(self, store, directory):
+        self.store, self.directory = store, Path(directory) if directory else None
+
+    def put_source(self, entry):
+        if "upstream" in entry:
+            self.store.put_source(entry)
+            return
+        key = source_key(entry)
+        path = self.directory / key if self.directory else None
+        if path is None or not path.is_file():
+            raise RuntimeError(f"No build staged {key}")
+        if file_digest(path) != entry["sha256"]:
+            raise ValueError(f"Staged source differs from its build: {key}")
+        self.store.upload_source(entry, path)
+
+
+def source_packages(packages, receipts):
+    """The plan, each compiled PHP package carrying the sources its build gathered.
+
+    A utility package names its sources in the plan. A compiled PHP package
+    learns them from SPC's downloads, so they arrive with its receipt.
+    """
+    gathered = {identity(receipt): receipt for receipt in receipts if "corresponding_sources" in receipt}
+    result = []
+    for package in packages:
+        receipt = gathered.get(identity(package))
+        if receipt is not None and package.get("engine") == "spc":
+            package = validate_php_receipt(package, receipt) | {
+                "corresponding_sources": receipt["corresponding_sources"]
+            }
+        result.append(package)
+    return result
+
+
+def reconcile(store, packages, receipts, *, tools, staged=None):
     """Mirror sources, switch catalogues, read them back, then delete what nothing references.
 
-    Only the utility plan names corresponding sources; the PHP plan leaves them untouched.
+    The utility plan names its sources. Compiled PHP packages bring theirs from
+    the build, staged as files under `staged`.
     """
     if not packages or not tools or {package["service"] for package in packages} != set(tools):
         raise ValueError("Cleanup requires a complete, nonempty runtime plan")
-    sources = any("corresponding_sources" in package for package in packages)
+    sources = any(
+        "corresponding_sources" in package or package.get("engine") == "spc" for package in packages
+    )
     names = sorted({catalogue_name(package) for package in packages})
     pattern = "(?:" + "|".join(re.escape(tool) for tool in tools) + ")"
     archives = re.compile(
@@ -59,9 +101,9 @@ def reconcile(store, packages, receipts, *, tools):
         keys = store.list_keys()
         if sources:
             after, unmirrored = mirror(
-                store,
+                StagedSources(store, staged),
                 keys,
-                packages,
+                source_packages(packages, receipts),
                 receipts,
                 lambda accepted: merge_catalogues(before, accepted, packages),
                 current_record,

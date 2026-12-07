@@ -9,10 +9,10 @@ The shared runtime publisher now uses the same final-archive receipts and storag
 transport as the service publisher. Failed targets retain their published entry;
 successful targets advance independently. An unsuccessful read, upload or readback
 prevents cleanup. Obsolete archives are removed only after all active references
-are checked. Utility and PHP publication use separate concurrency groups and
-disjoint object namespaces; services retain their own namespace. Mirrored sources
-are the one namespace utilities share with services, so the utility and service
-publication jobs also share one concurrency group, described with the
+are checked. Utility and PHP archives and catalogues use disjoint object
+namespaces; services retain their own namespace. Mirrored sources are the one
+namespace utilities, PHP and services share, so their publication jobs share one
+concurrency group, described with the
 [corresponding sources](native-packaging.md#corresponding-sources).
 
 ## Choices
@@ -60,6 +60,23 @@ publication jobs also share one concurrency group, described with the
   SPC 3.0.0 skips the texts it bundles itself, so the plan also pins SPC's source
   archive at the same tag, and the build copies those texts from it. An artifact
   left without a license text fails the build.
+  Every source artifact also needs a license: the one SPC declares, or, where SPC
+  declares none or `Custom`, the one `licenses` in `php.json` names. An artifact
+  with neither fails the build, and so does one whose every alternative is GPL or
+  AGPL, which PHP's license cannot be combined with.
+  PHP links libiconv, GMP, unixODBC, libheif and libde265 statically, all under the
+  LGPL, which asks for the means to relink as well. Each package therefore mirrors
+  its complete input to `binaries.fadogen.app`: every source archive SPC
+  downloaded, each Git tree as a reproducible `tar.gz` of the files Git checks out,
+  with the submodules SPC initializes, and SPC's source at its release tag. A
+  submodule SPC leaves uninitialized, such as the test data of libjxl, takes no
+  part in the build and is left out. The build gathers these files before
+  compiling, and `PROVENANCE.json` names them with the fadogen-binaries commit
+  whose recipe built the archive. Prebuilt host tools are not linked into
+  PHP and are not mirrored. Only the publication job writes under `sources/`: each
+  build hands over, as a workflow artifact, the files the bucket lacks, and the
+  publication checks them against the receipt before uploading. A record published
+  without its sources is built again, since only a build gathers them.
 - Windows PHP keeps the official NTS x64 ZIP. The manifest determines its compiler
   ABI; Xdebug and Redis versions and bytes are included in the fingerprint.
 - All macOS packaging targets ARM64 on macOS 26 runners. Linux uses Ubuntu 24.04

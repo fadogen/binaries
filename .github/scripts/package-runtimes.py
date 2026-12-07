@@ -18,6 +18,7 @@ from runtime_packages.php import (
     php_plan,
     prepare,
     resolved_package,
+    stage_sources,
     validate_php_receipt,
 )
 from runtime_packages.planning import plan
@@ -70,15 +71,18 @@ def main():
     resolve.add_argument("--force", action="store_true")
     resolve.add_argument("--remote", action="store_true")
     resolve.add_argument("--php", action="store_true", help="Plan the separately compiled PHP catalogue")
-    for command in ["prepare", "build", "verify", "publish-archive", "publish-metadata"]:
+    for command in ["prepare", "build", "verify", "publish-archive", "stage-sources", "publish-metadata"]:
         action = commands.add_parser(command)
         action.add_argument("--plan", default="runtime-plan.json")
         action.add_argument("--output", default="dist/runtimes")
         if command != "publish-metadata":
             action.add_argument("--id", required=True)
-        if command in ["build", "prepare"]:
+        if command in ["build", "prepare", "stage-sources"]:
             action.add_argument("--cache", default=".cache/runtimes")
             action.add_argument("--workspace", default=".cache/php-build")
+        if command in ["stage-sources", "publish-metadata"]:
+            # Corresponding sources travel from the PHP build jobs to publication here.
+            action.add_argument("--staged", default="dist/php-sources")
         if command == "build":
             action.add_argument("--signing-identity", default="-")
             action.add_argument("--keychain")
@@ -129,7 +133,7 @@ def main():
     packages = document["packages"]
     if args.command == "publish-metadata":
         receipts = [read_json(path) for path in sorted(directory.glob("*.json"))]
-        report = reconcile(store(), packages, receipts, tools=document["tools"])
+        report = reconcile(store(), packages, receipts, tools=document["tools"], staged=args.staged)
         print(json.dumps(report))
         if report["unmirrored"]:
             # Everything else is published: the packages listed keep their records.
@@ -161,6 +165,7 @@ def main():
                     prepared,
                     args.workspace,
                     directory,
+                    args.cache,
                     signing_identity=args.signing_identity,
                     keychain=args.keychain,
                 )
@@ -179,6 +184,11 @@ def main():
             result = verify(package, result, directory)
             write_json(path, result)
             output("archive", str((directory / result["filename"]).resolve()))
+        elif args.command == "stage-sources":
+            if package.get("engine") != "spc":
+                raise ValueError("Only compiled PHP packages stage their sources")
+            staged = stage_sources(result, args.workspace, args.staged, store().list_keys())
+            print(json.dumps({"staged": staged}))
         else:
             store().publish_archive(package, result, directory / result["filename"])
 
