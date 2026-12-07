@@ -167,10 +167,12 @@ def php_plan(config, targets, cache):
                     spc_source,
                     {
                         "name": "recipe",
+                        # The license table decides whether a build may be published.
                         "sha256": digest(
                             {
                                 "extensions": config["extensions"],
                                 "shared_extensions": config["shared_extensions"],
+                                "licenses": config["licenses"],
                             }
                         ),
                     },
