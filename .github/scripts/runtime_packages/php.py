@@ -15,6 +15,7 @@ import time
 import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.request import urlopen
+from xml.etree import ElementTree
 
 from native_packages.archive import create_archive
 from native_packages.common import digest, file_digest, read_json, run, write_json
@@ -22,6 +23,7 @@ from native_packages.copyleft import SOURCE_KEY, file_name, source_key
 from native_packages.download import Downloader
 from native_packages.planning import archive_name, fingerprint, identity, validate_receipt
 from native_packages.relocate import MACHO, binary_files, relocate_elf, sign_macho
+from native_packages.vendor import published
 
 from .sources import SourceCache, get_json, request, windows_php_source
 
@@ -62,7 +64,13 @@ PRERELEASES = ["dev", "alpha", "beta", "pre", "rc"]
 TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_USER"}
 
 # The recipe owns the toolchain: an inherited selection would change the build.
-TOOLCHAIN_VARIABLES = {"SPC_LIBC", "SPC_TARGET", "SPC_TOOLCHAIN", "SPC_DEFAULT_LDFLAGS"}
+TOOLCHAIN_VARIABLES = {"SPC_LIBC", "SPC_TARGET", "SPC_TOOLCHAIN", "SPC_DEFAULT_LDFLAGS", "SPC_EXTRA_PHP_VARS"}
+
+# PHP 8.6's configure defines HAVE_EPOLL_PWAIT2 when the headers declare
+# epoll_pwait2, even after the link test failed. Zig's glibc headers declare it,
+# but glibc 2.17 lacks it: it came with 2.35. Presetting the probe makes PHP
+# wait with epoll_wait, which it also falls back to at runtime.
+LINUX_CONFIGURE_VARIABLES = "ac_cv_have_decl_epoll_pwait2=no"
 
 # SPC 3.0.0 links macOS with -dead_strip, which drops the PHP functions that only
 # extensions call, such as php_get_module_initialized, so Xdebug cannot load.
@@ -109,6 +117,101 @@ def latest_pecl(name):
     return version
 
 
+def release_numbers(version):
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version or ""):
+        raise ValueError(f"Invalid PHP version in a PECL release: {version}")
+    return tuple(int(part) for part in version.split("."))
+
+
+def declared_php_range(document):
+    """The lowest and highest PHP a PECL package.xml declares, the highest None when unbounded."""
+    php = ElementTree.fromstring(document).find(
+        "{*}dependencies/{*}required/{*}php",
+    )
+    if php is None or php.find("{*}min") is None:
+        raise ValueError("PECL release declares no minimum PHP version")
+    highest = php.find("{*}max")
+    return (
+        release_numbers(php.find("{*}min").text),
+        None if highest is None else release_numbers(highest.text),
+    )
+
+
+def pecl_php_range(name, version):
+    url = f"https://pecl.php.net/rest/r/{name}/package.{version}.xml"
+    with urlopen(request(url), timeout=60) as response:
+        return declared_php_range(response.read())
+
+
+def supports_branch(php_range, branch):
+    """Whether a release declaring this PHP range supports the minor version `branch`."""
+    lowest, highest = php_range
+    minor = release_numbers(branch)
+    return lowest[:2] <= minor and (highest is None or minor <= highest[:2])
+
+
+def shipped_branches(name, available):
+    """The PHP branches a PECL extension ships for, out of those it was checked on.
+
+    Its publisher supports a new PHP branch some time after the branch's release,
+    so the extension may be missing on the branches newer than every branch it
+    ships for. Missing anywhere else, or everywhere, is a failed plan, never a
+    silently reduced package.
+    """
+    shipped = [branch for branch, present in available.items() if present]
+    if available and not shipped:
+        raise ValueError(f"{name} is available for no supported PHP branch")
+    newest = max(map(release_numbers, shipped), default=())
+    gaps = [branch for branch in available if branch not in shipped and release_numbers(branch) < newest]
+    if gaps:
+        raise ValueError(f"{name} is missing for PHP {', '.join(gaps)}")
+    return shipped
+
+
+def incompatible_releases(config, branch):
+    """The extension releases php.json records as failing to compile on `branch`.
+
+    The branch leaves such an extension out while SPC still resolves the
+    recorded release, and compiles it again from its next release on. Like a
+    missing DLL, a recorded extension may only be missing on the newest branches.
+    """
+    recorded = config["incompatible"]
+    unsupported = sorted(set(recorded) - set(config["supported"]))
+    if unsupported:
+        raise ValueError(
+            f"php.json records incompatible releases for unsupported PHP {', '.join(unsupported)}"
+        )
+    for name in sorted({name for releases in recorded.values() for name in releases}):
+        if name not in config["extensions"]:
+            raise ValueError(f"php.json records an incompatible release of {name}, which no build compiles")
+        shipped_branches(name, {major: name not in recorded.get(major, {}) for major in config["supported"]})
+    releases = recorded.get(branch, {})
+    for name, release in releases.items():
+        if not isinstance(release, str) or not release.strip():
+            raise ValueError(f"php.json records no release for the incompatible {name}")
+    return dict(sorted(releases.items()))
+
+
+def windows_dlls(windows, branches, releases):
+    """The PECL DLLs of each branch's Windows package, keyed by extension name.
+
+    `releases` holds each extension's stable release and the branches it supports.
+    """
+    abi = {major: windows_php_source(windows, major)["abi"] for major in branches}
+    urls = {
+        "xdebug": "https://xdebug.org/files/php_xdebug-{release}-{major}-nts-{abi}-x86_64.dll",
+        "redis": "https://downloads.php.net/~windows/pecl/releases/redis/{release}/php_redis-{release}-{major}-nts-{abi}-x64.zip",
+    }
+    dlls = {major: {} for major in branches}
+    for name, (release, supported) in releases.items():
+        url = {major: urls[name].format(release=release, major=major, abi=abi[major]) for major in supported}
+        for major in shipped_branches(
+            f"The {name} DLL", {major: published(url[major]) for major in supported}
+        ):
+            dlls[major][name] = (release, url[major])
+    return dlls
+
+
 def php_plan(config, targets, cache):
     branches = supported_branches(
         get_json("https://www.php.net/releases/index.php?json"), config["supported"]
@@ -116,6 +219,16 @@ def php_plan(config, targets, cache):
     windows = get_json("https://windows.php.net/downloads/releases/releases.json")
     cache = SourceCache(cache)
     xdebug, redis = latest_pecl("xdebug"), latest_pecl("redis")
+    # A new PHP branch ships before the stable Xdebug declares it, and the plan
+    # adds Xdebug to that branch once a stable release does.
+    xdebug_php = pecl_php_range("xdebug", xdebug)
+    xdebug_branches = shipped_branches(
+        "Xdebug", {major: supports_branch(xdebug_php, major) for major in branches}
+    )
+    if any(target["os"] == "windows" for target in targets):
+        dlls = windows_dlls(
+            windows, branches, {"xdebug": (xdebug, xdebug_branches), "redis": (redis, branches)}
+        )
     spc_version = config["spc"]["version"]
     spc_source = {
         "name": "spc-source",
@@ -131,6 +244,7 @@ def php_plan(config, targets, cache):
         source = next(row for row in release["source"] if row["filename"] == f"php-{version}.tar.xz")
         if not re.fullmatch(r"[a-f0-9]{64}", source.get("sha256", "")):
             raise ValueError("PHP.net did not provide a source checksum")
+        with_xdebug = major in xdebug_branches
         for target in targets:
             package = {
                 "service": "php",
@@ -144,31 +258,35 @@ def php_plan(config, targets, cache):
             }
             if target["os"] == "windows":
                 php = windows_php_source(windows, major)
-                package.update(
-                    engine="vendor", version=php["version"], runner="windows-2025", xdebug=xdebug, redis=redis
-                )
+                # The package names each DLL it carries, and the catalogue repeats them.
+                package.update(engine="vendor", version=php["version"], runner="windows-2025")
+                package.update({name: release for name, (release, _) in dlls[major].items()})
                 package["releaseDate"] = windows[major][f"nts-{php['abi']}-x64"]["mtime"]
-                abi = php["abi"]
-                xdebug_url = f"https://xdebug.org/files/php_xdebug-{xdebug}-{major}-nts-{abi}-x86_64.dll"
-                redis_url = f"https://downloads.php.net/~windows/pecl/releases/redis/{redis}/php_redis-{redis}-{major}-nts-{abi}-x64.zip"
-                # Missing extensions are a failed plan, never a silently reduced package.
                 package["components"] = [
                     php,
-                    {"name": "xdebug", "version": xdebug, **cache.source(xdebug_url)},
-                    {"name": "redis", "version": redis, **cache.source(redis_url)},
+                    *(
+                        {"name": name, "version": release, **cache.source(url)}
+                        for name, (release, url) in dlls[major].items()
+                    ),
                 ]
             else:
                 os_name = "macos" if target["os"] == "darwin" else "linux"
                 arch = "aarch64" if target["arch"] == "arm64" else "x86_64"
                 tool = config["spc"]["assets"][f"spc-{os_name}-{arch}.tar.gz"]
+                shared_extensions = [
+                    name for name in config["shared_extensions"] if name != "xdebug" or with_xdebug
+                ]
+                incompatible = incompatible_releases(config, major)
                 package.update(
                     engine="spc",
                     extensions=config["extensions"],
-                    shared_extensions=config["shared_extensions"],
-                    xdebug=xdebug,
+                    shared_extensions=shared_extensions,
+                    incompatible=incompatible,
                     licenses=config["licenses"],
                     downgrades=config["downgrades"],
                 )
+                if with_xdebug:
+                    package["xdebug"] = xdebug
                 xdebug_url = f"https://xdebug.org/files/xdebug-{xdebug}.tgz"
                 package["components"] = [
                     {
@@ -177,7 +295,11 @@ def php_plan(config, targets, cache):
                         "url": f"https://www.php.net/distributions/{source['filename']}",
                         "sha256": source["sha256"],
                     },
-                    {"name": "xdebug", "version": xdebug, **cache.source(xdebug_url)},
+                    *(
+                        [{"name": "xdebug", "version": xdebug, **cache.source(xdebug_url)}]
+                        if with_xdebug
+                        else []
+                    ),
                     {"name": "spc", "version": spc_version, **tool},
                     spc_source,
                     {
@@ -186,7 +308,8 @@ def php_plan(config, targets, cache):
                         "sha256": digest(
                             {
                                 "extensions": config["extensions"],
-                                "shared_extensions": config["shared_extensions"],
+                                "shared_extensions": shared_extensions,
+                                "incompatible": incompatible,
                                 "licenses": config["licenses"],
                             }
                         ),
@@ -239,6 +362,55 @@ def spc_download(arguments, workspace, env, *, sleep=time.sleep):
             raise subprocess.CalledProcessError(code, arguments)
         print(f"A download site failed, SPC downloads again in {wait} seconds", flush=True)
         sleep(wait)
+
+
+def release_arguments(spc, names):
+    return [
+        str(spc),
+        "download",
+        ",".join(f"ext-{name}" for name in names),
+        "--source-only",
+        "--no-alt",
+        "--retry=2",
+    ]
+
+
+def extension_releases(spc, names, workspace, env):
+    """The release SPC resolves for each named extension today.
+
+    SPC downloads their sources alone, apart from the build's, and its lock
+    names each release as the build's own download would.
+    """
+    if not names:
+        return {}
+    downloads = Path(workspace).resolve() / "releases"
+    if downloads.exists():
+        shutil.rmtree(downloads)
+    spc_download(release_arguments(spc, names), workspace, env | {"DOWNLOAD_PATH": str(downloads)})
+    locked = {
+        name: entry.get("version") for name, kind, _, entry in download_lock(downloads) if kind == "source"
+    }
+    releases = {}
+    for name in names:
+        release = locked.get(f"ext-{name}")
+        if not isinstance(release, str):
+            raise ValueError(f"SPC locked no release of ext-{name}")
+        releases[name] = release
+    return releases
+
+
+def withheld_extensions(incompatible, releases):
+    """The extensions a build leaves out, those still at the release recorded as failing."""
+    withheld = {}
+    for name, release in incompatible.items():
+        if releases[name] == release:
+            withheld[name] = release
+        else:
+            print(
+                f"ext-{name} {releases[name]} follows the incompatible {release}: the build compiles it",
+                flush=True,
+            )
+    return withheld
 
 
 def toolchain_download_arguments(spc):
@@ -375,9 +547,14 @@ def check_provenance(package, lock, declared):
         raise ValueError("SPC did not download " + ", ".join(sorted(missing)))
 
 
-def resolved_package(package, sources):
+def resolved_package(package, sources, withheld):
+    """The planned package as prepared: its source snapshot and the extensions it leaves out."""
     if not sources or not isinstance(sources, list):
         raise ValueError("Missing PHP source snapshot")
+    if not isinstance(withheld, dict) or any(
+        package["incompatible"].get(name) != release for name, release in withheld.items()
+    ):
+        raise ValueError("PHP leaves out an extension release php.json does not record as incompatible")
     keys = set()
     for source in sources:
         key = (source.get("name"), source.get("kind"))
@@ -391,7 +568,12 @@ def resolved_package(package, sources):
         ):
             raise ValueError("Invalid or duplicate PHP source fingerprint")
         keys.add(key)
-    return package | {"sources": sources, "deps": digest({"base": fingerprint(package), "sources": sources})}
+    return package | {
+        "extensions": [name for name in package["extensions"] if name not in withheld],
+        "withheld": withheld,
+        "sources": sources,
+        "deps": digest({"base": fingerprint(package), "withheld": withheld, "sources": sources}),
+    }
 
 
 def environment(package, *, github_token):
@@ -403,6 +585,7 @@ def environment(package, *, github_token):
         result["GITHUB_TOKEN"] = token
     if package["os"] == "linux":
         result["SPC_TARGET"] = LINUX_TARGETS[package["arch"]]
+        result["SPC_EXTRA_PHP_VARS"] = LINUX_CONFIGURE_VARIABLES
     else:
         result["SPC_DEFAULT_LDFLAGS"] = MACOS_LDFLAGS
     return result
@@ -454,6 +637,8 @@ def check_downgrades(package, lock, sources, published):
 def prepare(package, workspace, cache, published=None):
     """Download and check the target's inputs, then describe them as a snapshot.
 
+    An extension SPC still resolves at a release php.json records as
+    incompatible with the branch is left out of the download and the build.
     `published` lists the sources of the package the target currently serves.
     """
     if package["packager"] != php_packager_digest():
@@ -480,7 +665,11 @@ def prepare(package, workspace, cache, published=None):
     # The doctor installs Zig and pkg-config into the workspace from SPC's
     # recipes; they are downloads like any source and enter the snapshot.
     subprocess.run(doctor_arguments(spc), cwd=workspace, env=authenticated, check=True)
-    spc_download(download_arguments(spc, package), workspace, authenticated)
+    incompatible = package["incompatible"]
+    releases = extension_releases(spc, list(incompatible), workspace, authenticated)
+    withheld = withheld_extensions(incompatible, releases)
+    built = [name for name in package["extensions"] if name not in withheld]
+    spc_download(download_arguments(spc, package | {"extensions": built}), workspace, authenticated)
     if package["os"] == "linux":
         spc_download(toolchain_download_arguments(spc), workspace, anonymous)
     lock = download_lock(workspace / "downloads")
@@ -489,7 +678,7 @@ def prepare(package, workspace, cache, published=None):
     sources = source_snapshot(workspace / "downloads")
     check_downgrades(package, lock, sources, published)
     check_pinned_sources(package, sources)
-    return resolved_package(package, sources)
+    return resolved_package(package, sources, withheld)
 
 
 def extract_bundled_licenses(archive, destination):
@@ -656,7 +845,9 @@ def corresponding_sources(package, workspace, cache):
         shutil.rmtree(directory)
     directory.mkdir()
     # SPC locks no version for a custom URL.
-    planned = {"php-src": package["version"], "ext-xdebug": package["xdebug"]}
+    planned = {"php-src": package["version"]}
+    if "xdebug" in package:
+        planned["ext-xdebug"] = package["xdebug"]
     entries = []
 
     def add(name, version, path, file):
@@ -754,7 +945,11 @@ def build_arguments(spc, package):
         ",".join(package["extensions"]),
         "--build-cli",
         "--build-fpm",
-        "--build-shared=" + ",".join(package["shared_extensions"]),
+        *(
+            ["--build-shared=" + ",".join(package["shared_extensions"])]
+            if package["shared_extensions"]
+            else []
+        ),
         # Compilation reads only the prepared snapshot.
         "--no-download",
     ]
@@ -860,12 +1055,14 @@ def build_windows(package, output, cache):
             raise ValueError("Windows PHP archive is missing CLI or CGI")
         (root / "php.exe").rename(root / "php-cli.exe")
         shutil.rmtree(root / "dev", ignore_errors=False)
-        shutil.copyfile(sources["xdebug"], root / "ext/php_xdebug.dll")
-        with zipfile.ZipFile(sources["redis"]) as archive:
-            matches = [name for name in archive.namelist() if Path(name).name == "php_redis.dll"]
-            if len(matches) != 1:
-                raise ValueError("Redis extension archive must contain exactly one DLL")
-            (root / "ext/php_redis.dll").write_bytes(archive.read(matches[0]))
+        if "xdebug" in sources:
+            shutil.copyfile(sources["xdebug"], root / "ext/php_xdebug.dll")
+        if "redis" in sources:
+            with zipfile.ZipFile(sources["redis"]) as archive:
+                matches = [name for name in archive.namelist() if Path(name).name == "php_redis.dll"]
+                if len(matches) != 1:
+                    raise ValueError("Redis extension archive must contain exactly one DLL")
+                (root / "ext/php_redis.dll").write_bytes(archive.read(matches[0]))
         write_json(root / "PROVENANCE.json", package | {"recipe_commit": recipe_commit()})
         archive = output / package["filename"]
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zipped:
@@ -882,7 +1079,7 @@ def build_windows(package, output, cache):
 def validate_php_receipt(base, receipt, *, verified=True):
     expected = base
     if base["engine"] == "spc":
-        expected = resolved_package(base, receipt.get("sources"))
+        expected = resolved_package(base, receipt.get("sources"), receipt.get("withheld"))
         validate_corresponding_sources(receipt.get("corresponding_sources"))
     validate_receipt(expected, receipt, verified=verified)
     return expected

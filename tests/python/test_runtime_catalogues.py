@@ -50,11 +50,12 @@ CORRESPONDING = [
 ]
 
 
-def spc_receipt(row, sources, corresponding_sources=CORRESPONDING):
+def spc_receipt(row, sources, corresponding_sources=CORRESPONDING, withheld=None):
     """The receipt of a compiled PHP package built from the given snapshot."""
     from runtime_packages.php import resolved_package
 
-    return receipt(resolved_package(row, sources)) | {"corresponding_sources": corresponding_sources}
+    resolved = resolved_package(row, sources, withheld or {})
+    return receipt(resolved) | {"corresponding_sources": corresponding_sources}
 
 
 class RuntimeCatalogueTests(unittest.TestCase):
@@ -121,9 +122,9 @@ class RuntimeCatalogueTests(unittest.TestCase):
         from runtime_packages.php import resolved_package
 
         row = package("php", os="linux", arch="arm64", major="8.5", version="8.5.10")
-        row.update(engine="spc", releaseDate="27 Aug 2026")
+        row.update(engine="spc", releaseDate="27 Aug 2026", extensions=["sodium"], incompatible={})
         source = {"name": "libsodium", "kind": "source", "version": "1.0.21", "sha256": "d" * 64}
-        resolved = resolved_package(row, [source])
+        resolved = resolved_package(row, [source], {})
         result = merge_catalogues({}, [spc_receipt(row, [source])], [row])
         self.assertEqual(result[catalogue_name(row)]["8.5"]["deps"], resolved["deps"])
         for changes in [

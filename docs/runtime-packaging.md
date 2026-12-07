@@ -35,7 +35,10 @@ concurrency group, described with the
   digests are pinned. PHP's full version and source checksum are planned before
   execution; the download snapshot determines recompilation. Xdebug's stable PECL
   release is planned the same way, as on Windows: SPC's own PIE resolution also
-  takes pre-releases. Every library linked into PHP is compiled from its source:
+  takes pre-releases. A branch gets Xdebug once that release's `package.xml`
+  declares it: a new PHP branch ships without Xdebug rather than waiting for a
+  development tool, and gains it at the first run after a stable Xdebug supports
+  it. An older branch outside that range fails the plan. Every library linked into PHP is compiled from its source:
   the download selection excludes suggestions, matching the build's extension
   set, and a failed source never falls back to a prebuilt library. Only build
   tools come prebuilt: pkg-config, and Zig on Linux, which SPC's doctor installs
@@ -59,6 +62,16 @@ concurrency group, described with the
   pins lower. Git artifacts carry no comparable version and are left out. A wanted
   downgrade passes only when `downgrades` in `php.json` names the artifact with that
   exact version.
+  A new PHP branch also ships before every extension compiles on it. `incompatible`
+  in `php.json` records, for each branch, the extension releases whose build fails
+  there, such as Redis 6.3.0 on PHP 8.6. Preparation first downloads those
+  extensions alone, in `releases/`, and reads the release SPC resolves for each. An
+  extension still at its recorded release is left out of the download, the build and
+  the qualification, and the prepared package lists it under `withheld`. Its next
+  release is compiled again with no change to the recipe: if that release fails
+  too, the target fails and keeps its published package until `incompatible`
+  records the new release. A record may only name the newest branches, as for a
+  missing DLL, and an extension recorded on every branch fails the plan.
   After each publication, a separate job compares the oldest published version of
   each artifact with the newest stable release of the Homebrew formula that
   `homebrew` in `php.json` maps it to, its versioned formulae included. Each
@@ -101,7 +114,11 @@ concurrency group, described with the
   publication checks them against the receipt before uploading. A record published
   without its sources is built again, since only a build gathers them.
 - Windows PHP keeps the official NTS x64 ZIP. The manifest determines its compiler
-  ABI; Xdebug and Redis versions and bytes are included in the fingerprint.
+  ABI; Xdebug and Redis versions and bytes are included in the fingerprint. Their
+  publishers build the DLLs of a new PHP branch after its release, so a DLL may be
+  missing only on the branches newer than every branch it ships for. The package
+  and its catalogue record name each DLL it carries. A DLL missing on an older
+  branch, or on every branch, fails the plan.
 - All macOS packaging targets ARM64 on macOS 26 runners. Linux uses Ubuntu 24.04
   ARM64 and x64. PHP additionally executes on Windows x64; the previously migrated
   database Windows packages still have structural-only qualification.
@@ -120,7 +137,7 @@ bytes to the immutable source plan. macOS native tests deny Homebrew and install
 Fadogen runtimes; Linux checks dynamic bindings and hides Linuxbrew on its disposable
 runner. Linux archives are then qualified again in `fedora:latest`; each host writes
 its evidence to its own directory. PHP checks
-its full selected extension set, Xdebug loading, CLI and FPM/CGI requests, SQLite persistence, Intl, Sodium and GD. Windows runner execution does
+its full selected extension set, the loading of each PECL extension it carries, CLI and FPM/CGI requests, SQLite persistence, Intl, Sodium and GD. Windows runner execution does
 not establish independence from the Microsoft runtime already on that image.
 
 Reverb's source update must be merged before its new publication can pass the
