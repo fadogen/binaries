@@ -8,9 +8,10 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
-from runtime_packages.php_smoke import fastcgi_request, ini_option, required_extensions
+from runtime_packages.php_smoke import baseline_cpu, fastcgi_request, ini_option, required_extensions
 
 
 class PhpQualificationTests(unittest.TestCase):
@@ -46,6 +47,29 @@ class PhpQualificationTests(unittest.TestCase):
         finally:
             server.join(timeout=5)
         self.assertFalse(server.is_alive())
+
+    def test_linux_php_also_runs_on_the_oldest_supported_cpus(self):
+        which = {"qemu-x86_64": "/usr/bin/qemu-x86_64", "qemu-aarch64": "/usr/bin/qemu-aarch64"}
+        with (
+            patch("runtime_packages.php_smoke.shutil.which", which.get),
+            patch.dict("os.environ", clear=True),
+        ):
+            self.assertEqual(
+                baseline_cpu({"os": "linux", "arch": "x86_64"}), ["/usr/bin/qemu-x86_64", "-cpu", "Nehalem"]
+            )
+            self.assertEqual(
+                baseline_cpu({"os": "linux", "arch": "arm64"}),
+                ["/usr/bin/qemu-aarch64", "-cpu", "cortex-a53"],
+            )
+            self.assertIsNone(baseline_cpu({"os": "darwin", "arch": "arm64"}))
+        with (
+            patch("runtime_packages.php_smoke.shutil.which", lambda _: None),
+            patch.dict("os.environ", clear=True),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "install qemu-user"):
+                baseline_cpu({"os": "linux", "arch": "x86_64"})
+        with patch.dict("os.environ", {"PHP_BASELINE_CPU": "skip"}):
+            self.assertIsNone(baseline_cpu({"os": "linux", "arch": "x86_64"}))
 
     def test_compile_options_are_mapped_to_actual_loaded_module_names(self):
         self.assertEqual(

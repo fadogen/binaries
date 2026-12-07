@@ -72,9 +72,13 @@ concurrency group, described with the
   SPC sends `GITHUB_TOKEN` to some hosts outside GitHub, compiler-rt's download
   among them, so only the doctor and the main download receive it.
   Linux PHP is compiled by Zig against glibc 2.17 symbols, so it runs on any glibc
-  distribution since then and can load shared extensions. Its executables may need
-  only the C runtime libraries of the system allowlist; any other dynamic library
-  fails the build.
+  distribution since then and can load shared extensions. The Zig target names its
+  architecture, `x86_64-linux-gnu.2.17` or `aarch64-linux-gnu.2.17`, which selects
+  the baseline CPU: a `native` target also took the build runner's CPU model, and
+  the PHP it built died with SIGILL on CPUs without AVX-512. Qualification therefore
+  runs PHP again under QEMU on the oldest models it supports, Nehalem for
+  x86-64-v2 and Cortex-A53 for ARMv8.0. Its executables may need only the C runtime
+  libraries of the system allowlist; any other dynamic library fails the build.
   Each package ships the license texts of PHP and every artifact linked into it.
   SPC 3.0.0 skips the texts it bundles itself, so the plan also pins SPC's source
   archive at the same tag, and the build copies those texts from it. An artifact

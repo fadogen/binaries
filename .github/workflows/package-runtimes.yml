@@ -143,6 +143,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends patchelf binutils
+      # Qualification also runs Linux PHP on the oldest CPU models it supports.
+      - name: Install QEMU user emulation
+        if: matrix.os == 'linux' && matrix.engine == 'spc'
+        run: sudo apt-get install -y --no-install-recommends qemu-user
       - name: Resolve PHP build inputs and skip unchanged compilations
         id: prepare
         timeout-minutes: 15
@@ -193,7 +197,7 @@ jobs:
         run: |
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" \
             -v "$(command -v uv):/usr/local/bin/uv:ro" \
-            -e PACKAGE_ID -e HOME=/tmp -e UV_PROJECT_ENVIRONMENT=/tmp/venv \
+            -e PACKAGE_ID -e HOME=/tmp -e UV_PROJECT_ENVIRONMENT=/tmp/venv -e PHP_BASELINE_CPU=skip \
             fedora:latest \
             uv run --locked --no-dev python .github/scripts/package-runtimes.py verify --id "$PACKAGE_ID"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

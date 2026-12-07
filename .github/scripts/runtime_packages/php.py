@@ -35,8 +35,10 @@ PINNED_ARTIFACTS = {"php-src": "php-src", "xdebug": "ext-xdebug"}
 HOST_TOOLS = {"pkg-config", "zig"}
 
 # Zig links Linux PHP against glibc 2.17 symbols, so the archive runs on any
-# glibc distribution since then and can still load shared extensions.
-LINUX_TARGET = "native-native-gnu.2.17"
+# glibc distribution since then and can still load shared extensions. The
+# architecture is named: a native one also makes Zig compile for the build
+# runner's own CPU model, whose AVX-512 or SVE most machines lack.
+LINUX_TARGETS = {"x86_64": "x86_64-linux-gnu.2.17", "arm64": "aarch64-linux-gnu.2.17"}
 
 # SPC's source at its release tag. It carries the license texts SPC ships for
 # libraries whose archives lack one.
@@ -400,7 +402,7 @@ def environment(package, *, github_token):
     if github_token and token:
         result["GITHUB_TOKEN"] = token
     if package["os"] == "linux":
-        result["SPC_TARGET"] = LINUX_TARGET
+        result["SPC_TARGET"] = LINUX_TARGETS[package["arch"]]
     else:
         result["SPC_DEFAULT_LDFLAGS"] = MACOS_LDFLAGS
     return result

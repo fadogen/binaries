@@ -13,7 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
 from native_packages.common import write_json
 from runtime_packages.php import (
-    LINUX_TARGET,
+    LINUX_TARGETS,
     check_pinned_sources,
     check_provenance,
     declared_artifacts,
@@ -31,6 +31,7 @@ PHP_SRC = "https://www.php.net/distributions/php-8.5.10.tar.xz"
 XDEBUG = "https://xdebug.org/files/xdebug-3.5.3.tgz"
 PACKAGE = {
     "os": "linux",
+    "arch": "x86_64",
     "version": "8.5.10",
     "extensions": ["curl"],
     "shared_extensions": ["xdebug"],
@@ -135,7 +136,11 @@ class PhpInputTests(unittest.TestCase):
             self.assertNotIn("SPC_LIBC", result)
             self.assertNotIn("SPC_TOOLCHAIN", result)
         self.assertNotIn("GITHUB_TOKEN", anonymous)
-        self.assertEqual(anonymous["SPC_TARGET"], LINUX_TARGET)
+        self.assertEqual(anonymous["SPC_TARGET"], "x86_64-linux-gnu.2.17")
+        arm = environment(PACKAGE | {"arch": "arm64"}, github_token=False)
+        self.assertEqual(arm["SPC_TARGET"], "aarch64-linux-gnu.2.17")
+        # A native architecture would also select the build runner's CPU model.
+        self.assertFalse(any("native" in target for target in LINUX_TARGETS.values()))
         self.assertNotIn("SPC_TARGET", macos)
         # Extensions call PHP functions nothing in PHP itself references.
         self.assertEqual(macos["SPC_DEFAULT_LDFLAGS"], "")

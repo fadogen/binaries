@@ -1,6 +1,8 @@
 """Execute the packaged PHP CLI and FPM/CGI, including their shared extensions."""
 
 import json
+import os
+import shutil
 import socket
 import struct
 
@@ -111,6 +113,22 @@ WINDOWS_EXTENSIONS = [
 ]
 
 
+# QEMU models of the oldest CPUs Linux PHP must run on: x86-64-v2 and ARMv8.0.
+# A PHP compiled for the build runner's own CPU, with AVX-512 or SVE, dies
+# there with SIGILL. Only the Fedora container, which lacks QEMU, skips them.
+BASELINE_CPUS = {"x86_64": ("qemu-x86_64", "Nehalem"), "arm64": ("qemu-aarch64", "cortex-a53")}
+
+
+def baseline_cpu(package):
+    """The emulator and CPU model that qualify a Linux package, or None where skipped."""
+    if package["os"] != "linux" or os.environ.get("PHP_BASELINE_CPU") == "skip":
+        return None
+    name, model = BASELINE_CPUS[package["arch"]]
+    emulator = shutil.which(name)
+    require(emulator, f"{name} is missing: install qemu-user to run PHP on a baseline CPU")
+    return [emulator, "-cpu", model]
+
+
 def php(harness, package):
     windows = package["os"] == "windows"
     extension_dir = harness.root / ("ext" if windows else "extensions")
@@ -160,6 +178,9 @@ echo json_encode([
                 require(result[extension] == package[extension], f"Wrong {extension} version")
 
     check(json.loads(harness.command([cli, *options, probe])))
+    if emulation := baseline_cpu(package):
+        check(json.loads(harness.command([*emulation, cli, *options, probe])))
+        harness.command([*emulation, harness.root / "php-fpm", *options, "-v"])
     port = free_port()
     if windows:
         arguments = [harness.root / "php-cgi.exe", *options, "-b", f"127.0.0.1:{port}"]
