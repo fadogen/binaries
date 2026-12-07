@@ -64,7 +64,13 @@ PRERELEASES = ["dev", "alpha", "beta", "pre", "rc"]
 TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_USER"}
 
 # The recipe owns the toolchain: an inherited selection would change the build.
-TOOLCHAIN_VARIABLES = {"SPC_LIBC", "SPC_TARGET", "SPC_TOOLCHAIN", "SPC_DEFAULT_LDFLAGS"}
+TOOLCHAIN_VARIABLES = {"SPC_LIBC", "SPC_TARGET", "SPC_TOOLCHAIN", "SPC_DEFAULT_LDFLAGS", "SPC_EXTRA_PHP_VARS"}
+
+# PHP 8.6's configure defines HAVE_EPOLL_PWAIT2 when the headers declare
+# epoll_pwait2, even after the link test failed. Zig's glibc headers declare it,
+# but glibc 2.17 lacks it: it came with 2.35. Presetting the probe makes PHP
+# wait with epoll_wait, which it also falls back to at runtime.
+LINUX_CONFIGURE_VARIABLES = "ac_cv_have_decl_epoll_pwait2=no"
 
 # SPC 3.0.0 links macOS with -dead_strip, which drops the PHP functions that only
 # extensions call, such as php_get_module_initialized, so Xdebug cannot load.
@@ -579,6 +585,7 @@ def environment(package, *, github_token):
         result["GITHUB_TOKEN"] = token
     if package["os"] == "linux":
         result["SPC_TARGET"] = LINUX_TARGETS[package["arch"]]
+        result["SPC_EXTRA_PHP_VARS"] = LINUX_CONFIGURE_VARIABLES
     else:
         result["SPC_DEFAULT_LDFLAGS"] = MACOS_LDFLAGS
     return result

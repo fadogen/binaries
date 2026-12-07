@@ -124,6 +124,7 @@ class PhpInputTests(unittest.TestCase):
             "SPC_LIBC": "glibc",
             "SPC_TOOLCHAIN": "x",
             "SPC_DEFAULT_LDFLAGS": "-Wl,-dead_strip",
+            "SPC_EXTRA_PHP_VARS": "ac_cv_func_epoll_pwait2=yes",
         }
         with patch.dict(os.environ, inherited):
             authenticated = environment(PACKAGE, github_token=True)
@@ -145,6 +146,9 @@ class PhpInputTests(unittest.TestCase):
         # Extensions call PHP functions nothing in PHP itself references.
         self.assertEqual(macos["SPC_DEFAULT_LDFLAGS"], "")
         self.assertNotIn("SPC_DEFAULT_LDFLAGS", anonymous)
+        # glibc 2.17 has no epoll_pwait2, whatever Zig's headers declare.
+        self.assertEqual(anonymous["SPC_EXTRA_PHP_VARS"], "ac_cv_have_decl_epoll_pwait2=no")
+        self.assertNotIn("SPC_EXTRA_PHP_VARS", macos)
 
     def test_downloaded_pinned_sources_must_match_their_planned_bytes(self):
         planned = [
