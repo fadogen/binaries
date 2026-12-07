@@ -100,7 +100,6 @@ WINDOWS_EXTENSIONS = [
     "pdo_pgsql",
     "pdo_sqlite",
     "pgsql",
-    "redis",
     "shmop",
     "soap",
     "sockets",
@@ -133,10 +132,17 @@ def php(harness, package):
     windows = package["os"] == "windows"
     extension_dir = harness.root / ("ext" if windows else "extensions")
     options = ["-n", "-d", ini_option("extension_dir", extension_dir), "-d", "display_errors=stderr"]
+    # A package names each PECL extension it adds to PHP: Xdebug everywhere, and
+    # Redis on Windows, where the official build leaves it out.
     if windows:
-        for extension in WINDOWS_EXTENSIONS:
+        extensions = WINDOWS_EXTENSIONS + [name for name in ["redis"] if name in package]
+        for extension in extensions:
             options += ["-d", f"extension={extension}"]
-    options += ["-d", "zend_extension=xdebug"]
+    else:
+        extensions = package["extensions"]
+    zend_extensions = [name for name in ["xdebug"] if name in package]
+    for extension in zend_extensions:
+        options += ["-d", f"zend_extension={extension}"]
     cli = harness.root / ("php-cli.exe" if windows else "php-cli")
     probe = harness.scratch / "probe.php"
     probe.write_text(
@@ -161,7 +167,7 @@ echo json_encode([
 ], JSON_THROW_ON_ERROR);
 """
     )
-    expected = required_extensions(WINDOWS_EXTENSIONS if windows else package["extensions"]) | {"xdebug"}
+    expected = required_extensions(extensions + zend_extensions)
 
     def check(result):
         require(result["version"] == package["version"], "PHP runtime version differs from the plan")

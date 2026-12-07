@@ -74,8 +74,9 @@ compilation is necessary. This still starts native runners and downloads
 sources on an unchanged check; it avoids repeating compilation, not all runner time.
 Optional sources that are not built are excluded. Full PHP versions and their
 official source checksums are frozen; no mutable nightly SPC executable is used.
-Windows planning pins PHP, Xdebug and Redis bytes, and fails if a required extension
-is unavailable. SPC or extension-policy upgrades are explicit configuration changes.
+Windows planning pins PHP, Xdebug and Redis bytes. A new PHP branch may ship before
+Xdebug or the Redis DLL supports it, and gains them once they do. A DLL missing on
+an older branch fails the plan. SPC or extension-policy upgrades are explicit configuration changes.
 
 ## Build and verify locally
 
