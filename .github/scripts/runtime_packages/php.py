@@ -11,6 +11,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.request import urlopen
@@ -218,6 +219,24 @@ def download_arguments(spc, package):
         "--no-alt",
         "--retry=2",
     ]
+
+
+# SPC exits with this code when a download site fails, after curl's own retries.
+# ftp.gnu.org refuses connections for minutes at a time, so a failed download
+# waits and runs again before the target gives up.
+DOWNLOAD_ERROR = 75
+DOWNLOAD_WAITS = (60, 180)
+
+
+def spc_download(arguments, workspace, env, *, sleep=time.sleep):
+    for wait in (*DOWNLOAD_WAITS, None):
+        code = subprocess.run(arguments, cwd=workspace, env=env).returncode
+        if code == 0:
+            return
+        if code != DOWNLOAD_ERROR or wait is None:
+            raise subprocess.CalledProcessError(code, arguments)
+        print(f"A download site failed, SPC downloads again in {wait} seconds", flush=True)
+        sleep(wait)
 
 
 def toolchain_download_arguments(spc):
@@ -459,9 +478,9 @@ def prepare(package, workspace, cache, published=None):
     # The doctor installs Zig and pkg-config into the workspace from SPC's
     # recipes; they are downloads like any source and enter the snapshot.
     subprocess.run(doctor_arguments(spc), cwd=workspace, env=authenticated, check=True)
-    subprocess.run(download_arguments(spc, package), cwd=workspace, env=authenticated, check=True)
+    spc_download(download_arguments(spc, package), workspace, authenticated)
     if package["os"] == "linux":
-        subprocess.run(toolchain_download_arguments(spc), cwd=workspace, env=anonymous, check=True)
+        spc_download(toolchain_download_arguments(spc), workspace, anonymous)
     lock = download_lock(workspace / "downloads")
     names = sorted({name for name, *_ in lock} - set(PINNED_ARTIFACTS.values()))
     check_provenance(package, lock, declared_artifacts(spc, names, workspace, anonymous))

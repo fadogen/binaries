@@ -47,9 +47,11 @@ concurrency group, described with the
   php-src and Xdebug from their planned URLs. Downloads skip SPC's declared mirrors,
   and the lock check rejects a mirror, a prebuilt library or a local tree even if a
   later SPC falls back to one implicitly, as 2.x did when it served libiconv 1.19
-  for 1.19.1 while ftp.gnu.org was unreachable. An unreachable dependency site fails
-  the preparation step, the target keeps its published package, and the next run
-  retries. Compilation then reads only the snapshot.
+  for 1.19.1 while ftp.gnu.org was unreachable. When a site fails, the download
+  runs again after one minute, then after three, since ftp.gnu.org refuses
+  connections for minutes at a time. A site still unreachable fails the preparation
+  step, the target keeps its published package, and the next run retries.
+  Compilation then reads only the snapshot.
   No locked version may move backwards. Preparation compares each artifact with the
   version the target's published package lists in its `sources`, and fails, naming
   both versions, when the new one is older: a lagging mirror, an SPC pattern that

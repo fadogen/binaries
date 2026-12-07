@@ -297,6 +297,28 @@ class PhpInputTests(unittest.TestCase):
                     source_snapshot(downloads)
 
 
+class DownloadRetryTests(unittest.TestCase):
+    def attempt(self, codes):
+        from runtime_packages.php import spc_download
+
+        waits, calls = [], iter(codes)
+        with patch(
+            "runtime_packages.php.subprocess.run",
+            side_effect=lambda *_, **__: subprocess.CompletedProcess([], next(calls)),
+        ):
+            spc_download(["spc", "download"], "/w", {}, sleep=waits.append)
+        return waits
+
+    def test_a_failed_download_site_is_tried_again_after_a_wait(self):
+        self.assertEqual(self.attempt([0]), [])
+        self.assertEqual(self.attempt([75, 75, 0]), [60, 180])
+
+    def test_other_failures_and_a_site_still_down_fail_the_preparation(self):
+        for codes in ([75, 75, 75], [1]):
+            with self.subTest(codes=codes), self.assertRaises(subprocess.CalledProcessError):
+                self.attempt(codes)
+
+
 class DowngradeTests(unittest.TestCase):
     def test_locked_versions_order_whatever_their_spelling(self):
         from runtime_packages.php import version_key
