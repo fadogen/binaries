@@ -39,6 +39,8 @@ permissions:
   contents: read
   id-token: write
   attestations: write
+  # Only the report of stale dependencies writes issues.
+  issues: write
 
 jobs:
   php:

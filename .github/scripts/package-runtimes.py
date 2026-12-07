@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from native_packages.common import read_json, write_json
+from native_packages.homebrew import FormulaAPI
 from native_packages.storage import Store
 from runtime_packages.build import build
 from runtime_packages.catalogues import catalogue_name, previous_record, selected_packages
@@ -24,6 +25,7 @@ from runtime_packages.php import (
 from runtime_packages.planning import plan
 from runtime_packages.smoke import verify
 from runtime_packages.sources import SourceCache
+from runtime_packages.staleness import report_stale, stale_dependencies, tracker
 from runtime_packages.storage import reconcile
 
 
@@ -71,6 +73,12 @@ def main():
     resolve.add_argument("--force", action="store_true")
     resolve.add_argument("--remote", action="store_true")
     resolve.add_argument("--php", action="store_true", help="Plan the separately compiled PHP catalogue")
+    stale = commands.add_parser(
+        "report-stale", help="Open one issue per PHP dependency older than Homebrew's"
+    )
+    stale.add_argument("--plan", default="runtime-plan.json")
+    stale.add_argument("--metadata", default="metadata/published")
+    stale.add_argument("--repository", required=True)
     for command in ["prepare", "build", "verify", "publish-archive", "stage-sources", "publish-metadata"]:
         action = commands.add_parser(command)
         action.add_argument("--plan", default="runtime-plan.json")
@@ -128,6 +136,18 @@ def main():
                 {"packages": len(packages), "selected": len(selected), "ids": [row["id"] for row in selected]}
             )
         )
+        return
+    if args.command == "report-stale":
+        compiled = [row for row in read_json(args.plan)["packages"] if row["engine"] == "spc"]
+        catalogues = metadata(compiled, args.metadata, remote=False)
+        rows, unresolved = stale_dependencies(
+            catalogues, read_json(".github/config/php.json")["homebrew"], FormulaAPI()
+        )
+        opened = report_stale(rows, tracker(args.repository))
+        print(json.dumps({"stale": rows, "opened": opened, "unresolved": unresolved}))
+        if unresolved:
+            # The other dependencies are reported: only these mappings need fixing.
+            raise RuntimeError(f"Homebrew mappings to fix in php.json: {', '.join(sorted(unresolved))}")
         return
     document, directory = read_json(args.plan), Path(args.output)
     packages = document["packages"]

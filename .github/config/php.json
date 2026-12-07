@@ -95,5 +95,37 @@
     "ncurses": "X11-distribute-modifications-variant",
     "onig": "BSD-2-Clause"
   },
-  "downgrades": {}
+  "downgrades": {},
+  "homebrew": {
+    "brotli": "brotli",
+    "bzip2": "bzip2",
+    "curl": "curl",
+    "freetype": "freetype",
+    "gmp": "gmp",
+    "icu": "icu4c@79",
+    "imagemagick": "imagemagick",
+    "ldap": "openldap",
+    "libde265": "libde265",
+    "libedit": "libedit",
+    "libffi": "libffi",
+    "libheif": "libheif",
+    "libiconv": "libiconv",
+    "libjpeg": "jpeg-turbo",
+    "liblz4": "lz4",
+    "libpng": "libpng",
+    "libsodium": "libsodium",
+    "libtiff": "libtiff",
+    "libwebp": "webp",
+    "libxml2": "libxml2",
+    "libxslt": "libxslt",
+    "libzip": "libzip",
+    "ncurses": "ncurses",
+    "onig": "oniguruma",
+    "openssl": "openssl@4",
+    "postgresql": "libpq",
+    "sqlite": "sqlite",
+    "unixodbc": "unixodbc",
+    "xz": "xz",
+    "zlib": "zlib"
+  }
 }

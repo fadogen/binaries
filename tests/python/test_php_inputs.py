@@ -13,7 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
 from native_packages.common import write_json
 from runtime_packages.php import (
-    LINUX_TARGET,
+    LINUX_TARGETS,
     check_pinned_sources,
     check_provenance,
     declared_artifacts,
@@ -31,6 +31,7 @@ PHP_SRC = "https://www.php.net/distributions/php-8.5.10.tar.xz"
 XDEBUG = "https://xdebug.org/files/xdebug-3.5.3.tgz"
 PACKAGE = {
     "os": "linux",
+    "arch": "x86_64",
     "version": "8.5.10",
     "extensions": ["curl"],
     "shared_extensions": ["xdebug"],
@@ -135,7 +136,11 @@ class PhpInputTests(unittest.TestCase):
             self.assertNotIn("SPC_LIBC", result)
             self.assertNotIn("SPC_TOOLCHAIN", result)
         self.assertNotIn("GITHUB_TOKEN", anonymous)
-        self.assertEqual(anonymous["SPC_TARGET"], LINUX_TARGET)
+        self.assertEqual(anonymous["SPC_TARGET"], "x86_64-linux-gnu.2.17")
+        arm = environment(PACKAGE | {"arch": "arm64"}, github_token=False)
+        self.assertEqual(arm["SPC_TARGET"], "aarch64-linux-gnu.2.17")
+        # A native architecture would also select the build runner's CPU model.
+        self.assertFalse(any("native" in target for target in LINUX_TARGETS.values()))
         self.assertNotIn("SPC_TARGET", macos)
         # Extensions call PHP functions nothing in PHP itself references.
         self.assertEqual(macos["SPC_DEFAULT_LDFLAGS"], "")
@@ -297,6 +302,28 @@ class PhpInputTests(unittest.TestCase):
                     source_snapshot(downloads)
 
 
+class DownloadRetryTests(unittest.TestCase):
+    def attempt(self, codes):
+        from runtime_packages.php import spc_download
+
+        waits, calls = [], iter(codes)
+        with patch(
+            "runtime_packages.php.subprocess.run",
+            side_effect=lambda *_, **__: subprocess.CompletedProcess([], next(calls)),
+        ):
+            spc_download(["spc", "download"], "/w", {}, sleep=waits.append)
+        return waits
+
+    def test_a_failed_download_site_is_tried_again_after_a_wait(self):
+        self.assertEqual(self.attempt([0]), [])
+        self.assertEqual(self.attempt([75, 75, 0]), [60, 180])
+
+    def test_other_failures_and_a_site_still_down_fail_the_preparation(self):
+        for codes in ([75, 75, 75], [1]):
+            with self.subTest(codes=codes), self.assertRaises(subprocess.CalledProcessError):
+                self.attempt(codes)
+
+
 class DowngradeTests(unittest.TestCase):
     def test_locked_versions_order_whatever_their_spelling(self):
         from runtime_packages.php import version_key
@@ -315,7 +342,10 @@ class DowngradeTests(unittest.TestCase):
                 self.assertEqual(keys, sorted(keys))
                 self.assertEqual(len(set(keys)), len(keys))
         self.assertEqual(version_key("1.19.0"), version_key("v1.19"))
-        self.assertIsNone(version_key("main"))
+        self.assertEqual(version_key("1.0.22-RELEASE"), version_key("1.0.22"))
+        for version in ["main", "1.2.3p1", "6.5+20250216", "1.2.3-custom"]:
+            with self.subTest(version=version):
+                self.assertIsNone(version_key(version))
 
     def check(self, version, published, *, downgrades=None, git=False):
         from runtime_packages.php import check_downgrades
@@ -330,8 +360,9 @@ class DowngradeTests(unittest.TestCase):
     def test_an_older_artifact_fails_unless_php_json_names_it(self):
         with self.assertRaisesRegex(ValueError, "icu release-77-1 is older than the published release-79-1"):
             self.check("release-77-1", {"version": "release-79-1"})
-        with self.assertRaisesRegex(ValueError, "Cannot order icu"):
-            self.check("main", {"version": "release-79-1"})
+        for version, published in [("main", "release-79-1"), ("1.2.3", "1.2.3p1")]:
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "Cannot order icu"):
+                self.check(version, {"version": published})
         self.check("release-77-1", {"version": "release-79-1"}, downgrades={"icu": "release-77-1"})
         for version, published in [
             ("release-79-1", {"version": "release-79-1"}),

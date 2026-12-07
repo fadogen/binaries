@@ -11,6 +11,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.request import urlopen
@@ -34,8 +35,10 @@ PINNED_ARTIFACTS = {"php-src": "php-src", "xdebug": "ext-xdebug"}
 HOST_TOOLS = {"pkg-config", "zig"}
 
 # Zig links Linux PHP against glibc 2.17 symbols, so the archive runs on any
-# glibc distribution since then and can still load shared extensions.
-LINUX_TARGET = "native-native-gnu.2.17"
+# glibc distribution since then and can still load shared extensions. The
+# architecture is named: a native one also makes Zig compile for the build
+# runner's own CPU model, whose AVX-512 or SVE most machines lack.
+LINUX_TARGETS = {"x86_64": "x86_64-linux-gnu.2.17", "arm64": "aarch64-linux-gnu.2.17"}
 
 # SPC's source at its release tag. It carries the license texts SPC ships for
 # libraries whose archives lack one.
@@ -47,8 +50,11 @@ STRONG_COPYLEFT = re.compile(r"A?GPL-[0-9][A-Za-z0-9.+-]*", re.IGNORECASE)
 
 # A version SPC locks reads as its numbers, whatever separates them, then an
 # optional pre-release tag: `v1.2.1`, `curl-8_23_0`, `release-77-1`, `3.2.17RC1`.
+# A whole locked version: a name prefix, numbers, then a pre-release tag or a
+# release marker such as libsodium's "-RELEASE". Any other suffix is unordered.
 VERSION = re.compile(
-    r"[^0-9]*([0-9]+(?:[._-][0-9]+)*)(?:[._-]?(dev|alpha|beta|pre|rc|a|b)[._-]?([0-9]*))?",
+    r"[^0-9]*([0-9]+(?:[._-][0-9]+)*)"
+    r"(?:[._-]?(dev|alpha|beta|pre|rc|a|b)[._-]?([0-9]*)|[._-](?:release|stable|final))?",
     re.IGNORECASE,
 )
 PRERELEASES = ["dev", "alpha", "beta", "pre", "rc"]
@@ -217,6 +223,24 @@ def download_arguments(spc, package):
     ]
 
 
+# SPC exits with this code when a download site fails, after curl's own retries.
+# ftp.gnu.org refuses connections for minutes at a time, so a failed download
+# waits and runs again before the target gives up.
+DOWNLOAD_ERROR = 75
+DOWNLOAD_WAITS = (60, 180)
+
+
+def spc_download(arguments, workspace, env, *, sleep=time.sleep):
+    for wait in (*DOWNLOAD_WAITS, None):
+        code = subprocess.run(arguments, cwd=workspace, env=env).returncode
+        if code == 0:
+            return
+        if code != DOWNLOAD_ERROR or wait is None:
+            raise subprocess.CalledProcessError(code, arguments)
+        print(f"A download site failed, SPC downloads again in {wait} seconds", flush=True)
+        sleep(wait)
+
+
 def toolchain_download_arguments(spc):
     # Zig's compiler runtime, built and linked on Linux. SPC resolves its archive
     # from the installed Zig, so it downloads after the doctor installs Zig.
@@ -378,7 +402,7 @@ def environment(package, *, github_token):
     if github_token and token:
         result["GITHUB_TOKEN"] = token
     if package["os"] == "linux":
-        result["SPC_TARGET"] = LINUX_TARGET
+        result["SPC_TARGET"] = LINUX_TARGETS[package["arch"]]
     else:
         result["SPC_DEFAULT_LDFLAGS"] = MACOS_LDFLAGS
     return result
@@ -386,7 +410,7 @@ def environment(package, *, github_token):
 
 def version_key(version):
     """An ordering key for a locked version, or None when it holds no number."""
-    match = VERSION.match(version)
+    match = VERSION.fullmatch(version)
     if not match:
         return None
     numbers = [int(part) for part in re.split(r"[._-]", match[1])]
@@ -456,9 +480,9 @@ def prepare(package, workspace, cache, published=None):
     # The doctor installs Zig and pkg-config into the workspace from SPC's
     # recipes; they are downloads like any source and enter the snapshot.
     subprocess.run(doctor_arguments(spc), cwd=workspace, env=authenticated, check=True)
-    subprocess.run(download_arguments(spc, package), cwd=workspace, env=authenticated, check=True)
+    spc_download(download_arguments(spc, package), workspace, authenticated)
     if package["os"] == "linux":
-        subprocess.run(toolchain_download_arguments(spc), cwd=workspace, env=anonymous, check=True)
+        spc_download(toolchain_download_arguments(spc), workspace, anonymous)
     lock = download_lock(workspace / "downloads")
     names = sorted({name for name, *_ in lock} - set(PINNED_ARTIFACTS.values()))
     check_provenance(package, lock, declared_artifacts(spc, names, workspace, anonymous))

@@ -47,9 +47,11 @@ concurrency group, described with the
   php-src and Xdebug from their planned URLs. Downloads skip SPC's declared mirrors,
   and the lock check rejects a mirror, a prebuilt library or a local tree even if a
   later SPC falls back to one implicitly, as 2.x did when it served libiconv 1.19
-  for 1.19.1 while ftp.gnu.org was unreachable. An unreachable dependency site fails
-  the preparation step, the target keeps its published package, and the next run
-  retries. Compilation then reads only the snapshot.
+  for 1.19.1 while ftp.gnu.org was unreachable. When a site fails, the download
+  runs again after one minute, then after three, since ftp.gnu.org refuses
+  connections for minutes at a time. A site still unreachable fails the preparation
+  step, the target keeps its published package, and the next run retries.
+  Compilation then reads only the snapshot.
   No locked version may move backwards. Preparation compares each artifact with the
   version the target's published package lists in its `sources`, and fails, naming
   both versions, when the new one is older: a lagging mirror, an SPC pattern that
@@ -57,12 +59,26 @@ concurrency group, described with the
   pins lower. Git artifacts carry no comparable version and are left out. A wanted
   downgrade passes only when `downgrades` in `php.json` names the artifact with that
   exact version.
+  After each publication, a separate job compares the oldest published version of
+  each artifact with the newest stable release of the Homebrew formula that
+  `homebrew` in `php.json` maps it to, its versioned formulae included. Each
+  artifact behind opens one issue labelled `stale-dependency`, once for each pair
+  of versions, closed ones included. The report never blocks publication: SPC pins
+  some dependencies on purpose, and PHP's own releases must keep shipping. An
+  artifact SPC locks without a version is read from its file name, and SQLite,
+  whose file name encodes its version as digits only, stays out of the report
+  until SPC locks one. A mapping that Homebrew no longer resolves is set aside so
+  that the other dependencies are still reported, then fails the job.
   SPC sends `GITHUB_TOKEN` to some hosts outside GitHub, compiler-rt's download
   among them, so only the doctor and the main download receive it.
   Linux PHP is compiled by Zig against glibc 2.17 symbols, so it runs on any glibc
-  distribution since then and can load shared extensions. Its executables may need
-  only the C runtime libraries of the system allowlist; any other dynamic library
-  fails the build.
+  distribution since then and can load shared extensions. The Zig target names its
+  architecture, `x86_64-linux-gnu.2.17` or `aarch64-linux-gnu.2.17`, which selects
+  the baseline CPU: a `native` target also took the build runner's CPU model, and
+  the PHP it built died with SIGILL on CPUs without AVX-512. Qualification therefore
+  runs PHP again under QEMU on the oldest models it supports, Nehalem for
+  x86-64-v2 and Cortex-A53 for ARMv8.0. Its executables may need only the C runtime
+  libraries of the system allowlist; any other dynamic library fails the build.
   Each package ships the license texts of PHP and every artifact linked into it.
   SPC 3.0.0 skips the texts it bundles itself, so the plan also pins SPC's source
   archive at the same tag, and the build copies those texts from it. An artifact

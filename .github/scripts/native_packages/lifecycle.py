@@ -118,10 +118,18 @@ def issue_body(row):
 class IssueTracker:
     """GitHub issues of the repository, reached through the runner's `gh api`."""
 
-    def __init__(self, repository):
+    def __init__(
+        self,
+        repository,
+        *,
+        label=LABEL,
+        description="A configured major that upstream no longer maintains",
+        color="b60205",
+    ):
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository or ""):
             raise ValueError(f"Invalid repository: {repository}")
         self.repository = repository
+        self.labelled, self.description, self.color = label, description, color
 
     def invoke(self, arguments):
         return subprocess.run(["gh", "api", *arguments], capture_output=True, text=True)
@@ -133,22 +141,22 @@ class IssueTracker:
         return json.loads(result.stdout) if result.stdout.strip() else None
 
     def ensure_label(self):
-        result = self.invoke([f"repos/{self.repository}/labels/{LABEL}"])
+        result = self.invoke([f"repos/{self.repository}/labels/{self.labelled}"])
         if not result.returncode:
             return
         if "HTTP 404" not in result.stderr:
-            raise RuntimeError(f"Cannot read the {LABEL} label: {result.stderr.strip()}")
+            raise RuntimeError(f"Cannot read the {self.labelled} label: {result.stderr.strip()}")
         self.call(
             [
                 "--method",
                 "POST",
                 f"repos/{self.repository}/labels",
                 "-f",
-                f"name={LABEL}",
+                f"name={self.labelled}",
                 "-f",
-                "color=b60205",
+                f"color={self.color}",
                 "-f",
-                "description=A configured major that upstream no longer maintains",
+                f"description={self.description}",
             ]
         )
 
@@ -157,7 +165,7 @@ class IssueTracker:
         titles, page = set(), 1
         while True:
             issues = self.call(
-                [f"repos/{self.repository}/issues?labels={LABEL}&state=all&per_page=100&page={page}"]
+                [f"repos/{self.repository}/issues?labels={self.labelled}&state=all&per_page=100&page={page}"]
             )
             if not isinstance(issues, list) or not all(
                 isinstance(issue, dict) and isinstance(issue.get("title"), str) for issue in issues
@@ -179,7 +187,7 @@ class IssueTracker:
                 "-f",
                 f"body={body}",
                 "-f",
-                f"labels[]={LABEL}",
+                f"labels[]={self.labelled}",
             ]
         )
 
