@@ -315,7 +315,10 @@ class DowngradeTests(unittest.TestCase):
                 self.assertEqual(keys, sorted(keys))
                 self.assertEqual(len(set(keys)), len(keys))
         self.assertEqual(version_key("1.19.0"), version_key("v1.19"))
-        self.assertIsNone(version_key("main"))
+        self.assertEqual(version_key("1.0.22-RELEASE"), version_key("1.0.22"))
+        for version in ["main", "1.2.3p1", "6.5+20250216", "1.2.3-custom"]:
+            with self.subTest(version=version):
+                self.assertIsNone(version_key(version))
 
     def check(self, version, published, *, downgrades=None, git=False):
         from runtime_packages.php import check_downgrades
@@ -330,8 +333,9 @@ class DowngradeTests(unittest.TestCase):
     def test_an_older_artifact_fails_unless_php_json_names_it(self):
         with self.assertRaisesRegex(ValueError, "icu release-77-1 is older than the published release-79-1"):
             self.check("release-77-1", {"version": "release-79-1"})
-        with self.assertRaisesRegex(ValueError, "Cannot order icu"):
-            self.check("main", {"version": "release-79-1"})
+        for version, published in [("main", "release-79-1"), ("1.2.3", "1.2.3p1")]:
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "Cannot order icu"):
+                self.check(version, {"version": published})
         self.check("release-77-1", {"version": "release-79-1"}, downgrades={"icu": "release-77-1"})
         for version, published in [
             ("release-79-1", {"version": "release-79-1"}),

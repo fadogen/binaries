@@ -47,8 +47,11 @@ STRONG_COPYLEFT = re.compile(r"A?GPL-[0-9][A-Za-z0-9.+-]*", re.IGNORECASE)
 
 # A version SPC locks reads as its numbers, whatever separates them, then an
 # optional pre-release tag: `v1.2.1`, `curl-8_23_0`, `release-77-1`, `3.2.17RC1`.
+# A whole locked version: a name prefix, numbers, then a pre-release tag or a
+# release marker such as libsodium's "-RELEASE". Any other suffix is unordered.
 VERSION = re.compile(
-    r"[^0-9]*([0-9]+(?:[._-][0-9]+)*)(?:[._-]?(dev|alpha|beta|pre|rc|a|b)[._-]?([0-9]*))?",
+    r"[^0-9]*([0-9]+(?:[._-][0-9]+)*)"
+    r"(?:[._-]?(dev|alpha|beta|pre|rc|a|b)[._-]?([0-9]*)|[._-](?:release|stable|final))?",
     re.IGNORECASE,
 )
 PRERELEASES = ["dev", "alpha", "beta", "pre", "rc"]
@@ -386,7 +389,7 @@ def environment(package, *, github_token):
 
 def version_key(version):
     """An ordering key for a locked version, or None when it holds no number."""
-    match = VERSION.match(version)
+    match = VERSION.fullmatch(version)
     if not match:
         return None
     numbers = [int(part) for part in re.split(r"[._-]", match[1])]
