@@ -90,7 +90,8 @@ class RuntimeCatalogueTests(unittest.TestCase):
 
         row = package("php", os="linux", arch="arm64", major="8.5", version="8.5.10")
         row.update(engine="spc", releaseDate="27 Aug 2026")
-        resolved = resolved_package(row, [{"name": "libsodium", "sha256": "d" * 64}])
+        source = {"name": "libsodium", "kind": "source", "version": "1.0.21", "sha256": "d" * 64}
+        resolved = resolved_package(row, [source])
         result = merge_catalogues({}, [receipt(resolved)], [row])
         self.assertEqual(result[catalogue_name(row)]["8.5"]["deps"], resolved["deps"])
         with self.assertRaises(ValueError):

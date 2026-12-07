@@ -1,5 +1,8 @@
 """Compile PHP from frozen sources, reusing SPC's upstream dependency recipes."""
 
+import glob
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -18,17 +21,33 @@ from native_packages.relocate import MACHO, binary_files, relocate_elf, sign_mac
 
 from .sources import SourceCache, get_json, request, windows_php_source
 
-# c-client links libxcrypt dynamically, and distributions disagree on whether
-# libcrypt.so.1 is installed. Fadogen's installer keeps only the executables and
-# extensions/, so the build host's copy travels there with its copyright notice.
-HOST_ELF = {"libcrypt.so.1": ("libxcrypt", Path("/usr/share/doc/libcrypt1/copyright"))}
+# SPC artifacts replaced by planned bytes, keyed by plan component. SPC resolves
+# Xdebug through PIE, which also takes pre-releases, while Windows packages use
+# the stable PECL release.
+PINNED_ARTIFACTS = {"php-src": "php-src", "xdebug": "ext-xdebug"}
 
-# SPC sources replaced by planned bytes. SPC resolves Xdebug through PIE, which
-# also takes pre-releases, while Windows packages use the stable PECL release.
-PINNED_SOURCES = ["php-src", "xdebug"]
+# Build tools SPC installs from a prebuilt binary. Nothing they contain is linked
+# into PHP; every library is compiled from its source.
+HOST_TOOLS = {"pkg-config", "zig"}
 
-# Runs inside SPC's build so PECL imap is extracted where PHP 8.4+ left a stub.
-SPC_PATCH = Path(__file__).parent / "spc_imap_patch.php"
+# Zig links Linux PHP against glibc 2.17 symbols, so the archive runs on any
+# glibc distribution since then and can still load shared extensions.
+LINUX_TARGET = "native-native-gnu.2.17"
+
+# SPC's source at its release tag. It carries the license texts SPC ships for
+# libraries whose archives lack one.
+SPC_SOURCE = "https://github.com/crazywhalecc/static-php-cli/archive/refs/tags/{version}.tar.gz"
+BUNDLED_LICENSES = re.compile(r"[A-Za-z0-9][^/]*/src/globals/licenses/([A-Za-z0-9][A-Za-z0-9._-]*\.txt)")
+
+TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_USER"}
+
+# The recipe owns the toolchain: an inherited selection would change the build.
+TOOLCHAIN_VARIABLES = {"SPC_LIBC", "SPC_TARGET", "SPC_TOOLCHAIN", "SPC_DEFAULT_LDFLAGS"}
+
+# SPC 3.0.0 links macOS with -dead_strip, which drops the PHP functions that only
+# extensions call, such as php_get_module_initialized, so Xdebug cannot load.
+# An empty value keeps SPC's default from applying.
+MACOS_LDFLAGS = ""
 
 
 def php_packager_digest():
@@ -38,7 +57,6 @@ def php_packager_digest():
             name: file_digest(path)
             for name, path in {
                 "php.py": folder / "php.py",
-                "spc_imap_patch.php": SPC_PATCH,
                 "archive.py": folder.parent / "native_packages/archive.py",
                 "download.py": folder.parent / "native_packages/download.py",
                 "common.py": folder.parent / "native_packages/common.py",
@@ -78,6 +96,12 @@ def php_plan(config, targets, cache):
     windows = get_json("https://windows.php.net/downloads/releases/releases.json")
     cache = SourceCache(cache)
     xdebug, redis = latest_pecl("xdebug"), latest_pecl("redis")
+    spc_version = config["spc"]["version"]
+    spc_source = {
+        "name": "spc-source",
+        "version": spc_version,
+        **cache.source(SPC_SOURCE.format(version=spc_version)),
+    }
     packages = []
     for major in branches:
         release = get_json(f"https://www.php.net/releases/index.php?json&version={major}")
@@ -132,7 +156,8 @@ def php_plan(config, targets, cache):
                         "sha256": source["sha256"],
                     },
                     {"name": "xdebug", "version": xdebug, **cache.source(xdebug_url)},
-                    {"name": "spc", "version": config["spc"]["version"], **tool},
+                    {"name": "spc", "version": spc_version, **tool},
+                    spc_source,
                     {
                         "name": "recipe",
                         "sha256": digest(
@@ -150,43 +175,86 @@ def php_plan(config, targets, cache):
     return {"packages": packages, "supported": branches, "tools": ["php"]}
 
 
+def spc_packages(package):
+    return [
+        "php-cli",
+        "php-fpm",
+        *(f"ext-{name}" for name in package["extensions"] + package["shared_extensions"]),
+    ]
+
+
 def download_arguments(spc, package):
-    pinned = [item for item in package["components"] if item["name"] in PINNED_SOURCES]
+    pinned = [item for item in package["components"] if item["name"] in PINNED_ARTIFACTS]
     return [
         str(spc),
         "download",
-        f"--with-php={package['version']}",
-        "--for-extensions=" + ",".join(package["extensions"] + package["shared_extensions"]),
-        *(f"--custom-url={item['name']}:{item['url']}" for item in pinned),
-        "--prefer-pre-built",
-        "--ignore-cache-sources",
-        "--without-suggestions",
-        "--shallow-clone",
-        "--retry=2",
-        # SPC otherwise retries a failed source from its default alternative, a
-        # repackaged archive that can hold an older release than upstream.
+        "--for-packages=" + ",".join(spc_packages(package)),
+        *(f"--custom-url={PINNED_ARTIFACTS[item['name']]}:{item['url']}" for item in pinned),
+        "--without-suggests",
+        # A failed source never falls back to a prebuilt library.
+        "--source-only",
+        # Declared mirrors are skipped: they can hold an older release than upstream.
         "--no-alt",
+        "--retry=2",
     ]
+
+
+def toolchain_download_arguments(spc):
+    # Zig's compiler runtime, built and linked on Linux. SPC resolves its archive
+    # from the installed Zig, so it downloads after the doctor installs Zig.
+    return [str(spc), "download", "llvm-compiler-rt", "--source-only", "--no-alt", "--retry=2"]
+
+
+def doctor_arguments(spc):
+    # System changes are confined to disposable GitHub runners. Local qualification
+    # never installs compiler prerequisites implicitly.
+    fix = "--auto-fix" if os.environ.get("GITHUB_ACTIONS") == "true" else "--auto-fix=never"
+    return [str(spc), "doctor", fix]
+
+
+def download_lock(downloads):
+    downloads = Path(downloads).resolve()
+    cache = read_json(downloads / ".cache.json")
+    if not isinstance(cache, dict) or not cache:
+        raise ValueError("SPC did not produce a download lock")
+    entries = []
+    for name, record in sorted(cache.items()):
+        if not isinstance(record, dict):
+            raise ValueError(f"SPC lock entry {name} is malformed")
+        if record.get("source") is not None:
+            entries.append((name, "source", None, record["source"]))
+        binaries = record.get("binary") or {}
+        if not isinstance(binaries, dict):
+            raise ValueError(f"SPC lock entry {name} is malformed")
+        for platform, entry in sorted(binaries.items()):
+            entries.append((name, "binary", platform, entry))
+    for name, kind, platform, entry in entries:
+        if (
+            not isinstance(entry, dict)
+            or entry.get("lock_type") != kind
+            or (kind == "binary" and entry.get("platform") != platform)
+        ):
+            raise ValueError(f"SPC lock entry {name} is malformed")
+    return entries
 
 
 def source_snapshot(downloads):
     downloads = Path(downloads).resolve()
-    lock = read_json(downloads / ".lock.json")
-    if not isinstance(lock, dict) or not lock:
-        raise ValueError("SPC did not produce a source lock")
     sources = []
-    for name, entry in sorted(lock.items()):
-        source = (downloads / entry.get("filename", entry.get("dirname", ""))).resolve()
-        if not source.is_relative_to(downloads) or source == downloads:
-            raise ValueError("SPC source lock points outside its downloads directory")
-        if entry["source_type"] == "archive":
-            checksum = file_digest(source)
-        elif entry["source_type"] == "git":
+    for name, kind, _, entry in download_lock(downloads):
+        path = (downloads / (entry.get("filename") or entry.get("dirname") or "")).resolve()
+        if not path.is_relative_to(downloads) or path == downloads:
+            raise ValueError("SPC lock points outside its downloads directory")
+        if entry["cache_type"] in ["archive", "file"]:
+            if hashlib.sha1(path.read_bytes()).hexdigest() != entry.get("hash"):
+                raise ValueError(f"SPC lock does not describe the downloaded {name}")
+            checksum = file_digest(path)
+        elif entry["cache_type"] == "git":
             if run(
                 [
                     "git",
                     "-C",
-                    source,
+                    path,
                     "status",
                     "--porcelain",
                     "--untracked-files=all",
@@ -194,44 +262,108 @@ def source_snapshot(downloads):
                 ]
             ).strip():
                 raise ValueError("SPC Git source differs from its committed tree")
-            checksum = digest({"commit": run(["git", "-C", source, "rev-parse", "HEAD"]).strip()})
+            commit = run(["git", "-C", path, "rev-parse", "HEAD"]).strip()
+            if commit != entry.get("hash"):
+                raise ValueError(f"SPC lock does not describe the downloaded {name}")
+            checksum = digest({"commit": commit})
         else:
-            raise ValueError("SPC source must be an archive or a committed Git tree")
-        sources.append({"name": name, "sha256": checksum})
+            raise ValueError("SPC download must be an archive, a file or a committed Git tree")
+        version = entry.get("version")
+        if version is not None and not isinstance(version, str):
+            raise ValueError(f"SPC lock entry {name} has an invalid version")
+        sources.append({"name": name, "kind": kind, "version": version, "sha256": checksum})
     return sources
+
+
+def json_document(text):
+    """Parse the JSON document a command prints after its log lines."""
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if line.startswith("{"):
+            return json.loads("".join(lines[index:]))
+    raise ValueError("Command printed no JSON document")
+
+
+def declared_artifacts(spc, names, workspace, env):
+    declared = {}
+    for name in names:
+        info = json_document(run([spc, "dev:info", name, "--json"], cwd=workspace, env=env))
+        if (
+            info.get("name") != name
+            or info.get("artifact_name") not in [None, name]
+            or not isinstance(info.get("artifact"), dict)
+        ):
+            raise ValueError(f"SPC declares no artifact named {name}")
+        declared[name] = info["artifact"]
+    return declared
+
+
+def custom_download(config):
+    return config == "custom" or (isinstance(config, dict) and config.get("type") == "custom")
+
+
+def check_provenance(package, lock, declared):
+    """Accept only downloads from the primary location SPC declares for each artifact."""
+    pinned = {
+        PINNED_ARTIFACTS[item["name"]]: item["url"]
+        for item in package["components"]
+        if item["name"] in PINNED_ARTIFACTS
+    }
+    for name, kind, platform, entry in lock:
+        config = entry.get("config")
+        if name in pinned:
+            if kind != "source" or entry["cache_type"] != "archive" or config != {"url": pinned[name]}:
+                raise ValueError(f"SPC did not download {name} from its planned URL")
+            continue
+        if kind == "binary" and name not in HOST_TOOLS:
+            raise ValueError(f"SPC took a prebuilt {name} instead of compiling its source")
+        artifact = declared[name]
+        expected, mirror = artifact.get(kind), artifact.get(f"{kind}-mirror")
+        if kind == "binary":
+            expected = expected.get(platform) if isinstance(expected, dict) else None
+            mirror = mirror.get(platform) if isinstance(mirror, dict) else None
+        if expected is None:
+            raise ValueError(f"SPC declares no {kind} for {name}")
+        if mirror is not None and config == mirror:
+            raise ValueError(f"SPC downloaded {name} from a mirror instead of upstream")
+        if not custom_download(expected) and config != expected:
+            raise ValueError(f"SPC downloaded {name} from a location it does not declare")
+    missing = set(pinned) - {name for name, kind, _, _ in lock if kind == "source"}
+    if missing:
+        raise ValueError("SPC did not download " + ", ".join(sorted(missing)))
 
 
 def resolved_package(package, sources):
     if not sources or not isinstance(sources, list):
         raise ValueError("Missing PHP source snapshot")
-    names = set()
+    keys = set()
     for source in sources:
-        name = source.get("name")
+        key = (source.get("name"), source.get("kind"))
+        version = source.get("version")
         if (
-            not isinstance(name, str)
-            or name in names
+            not isinstance(key[0], str)
+            or key[1] not in ["source", "binary"]
+            or key in keys
+            or not (version is None or isinstance(version, str))
             or not re.fullmatch(r"[a-f0-9]{64}", source.get("sha256", ""))
         ):
             raise ValueError("Invalid or duplicate PHP source fingerprint")
-        names.add(name)
+        keys.add(key)
     return package | {"sources": sources, "deps": digest({"base": fingerprint(package), "sources": sources})}
 
 
-def environment(package):
-    result = dict(os.environ)
-    if result.get("GH_TOKEN"):
-        result["GITHUB_TOKEN"] = result["GH_TOKEN"]
-    result["SPC_CMD_VAR_PHP_MAKE_EXTRA_LDFLAGS"] = ""
+def environment(package, *, github_token):
+    result = {
+        key: value for key, value in os.environ.items() if key not in TOKEN_VARIABLES | TOOLCHAIN_VARIABLES
+    }
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if github_token and token:
+        result["GITHUB_TOKEN"] = token
     if package["os"] == "linux":
-        result["SPC_LIBC"] = "glibc"
+        result["SPC_TARGET"] = LINUX_TARGET
+    else:
+        result["SPC_DEFAULT_LDFLAGS"] = MACOS_LDFLAGS
     return result
-
-
-def download_environment(package, configuration):
-    # SPC's curl calls otherwise wait out the kernel's two-minute connect timeout,
-    # three times per source, before SPC tries its mirror.
-    Path(configuration, ".curlrc").write_text("connect-timeout = 20\n")
-    return environment(package) | {"CURL_HOME": str(configuration)}
 
 
 def prepare(package, workspace, cache):
@@ -245,52 +377,101 @@ def prepare(package, workspace, cache):
         if tar.getnames() != ["spc"]:
             raise ValueError("SPC release archive has an unexpected layout")
         tar.extractall(workspace, filter="data")
+    source = next(row for row in package["components"] if row["name"] == "spc-source")
+    extract_bundled_licenses(
+        Downloader(cache).fetch(source["url"], source["sha256"]), workspace / "spc-licenses"
+    )
     spc = workspace / "spc"
-    require_version = run([spc, "--version"])
-    if tool["version"] not in require_version:
+    if not re.search(rf"(?<![\w.]){re.escape(tool['version'])}(?![\w.])", run([spc, "--version"])):
         raise ValueError("SPC version differs from its pinned release")
-    with tempfile.TemporaryDirectory() as configuration:
-        subprocess.run(
-            download_arguments(spc, package),
-            cwd=workspace,
-            env=download_environment(package, configuration),
-            check=True,
-        )
+    # GitHub's API rate limit needs the token, but SPC also sends it to some
+    # other hosts, compiler-rt's among them, so only these commands get it.
+    authenticated = environment(package, github_token=True)
+    anonymous = environment(package, github_token=False)
+    # The doctor installs Zig and pkg-config into the workspace from SPC's
+    # recipes; they are downloads like any source and enter the snapshot.
+    subprocess.run(doctor_arguments(spc), cwd=workspace, env=authenticated, check=True)
+    subprocess.run(download_arguments(spc, package), cwd=workspace, env=authenticated, check=True)
+    if package["os"] == "linux":
+        subprocess.run(toolchain_download_arguments(spc), cwd=workspace, env=anonymous, check=True)
+    lock = download_lock(workspace / "downloads")
+    names = sorted({name for name, *_ in lock} - set(PINNED_ARTIFACTS.values()))
+    check_provenance(package, lock, declared_artifacts(spc, names, workspace, anonymous))
     sources = source_snapshot(workspace / "downloads")
     check_pinned_sources(package, sources)
     return resolved_package(package, sources)
 
 
+def extract_bundled_licenses(archive, destination):
+    if destination.exists():
+        shutil.rmtree(destination)
+    destination.mkdir(parents=True)
+    with tarfile.open(archive) as tar:
+        for member in tar.getmembers():
+            match = BUNDLED_LICENSES.fullmatch(member.name)
+            if match and member.isfile():
+                (destination / match.group(1)).write_bytes(tar.extractfile(member).read())
+    if not any(destination.iterdir()):
+        raise ValueError("SPC source carries no bundled license text")
+
+
+def complete_licenses(spc, workspace, env):
+    """Add the license texts SPC bundles and refuse an artifact left without one.
+
+    SPC 3.0.0 resolves a bundled text, declared as `@/name.txt`, to a path inside
+    its phar that it then treats as relative, so it skips the text with a warning.
+    """
+    directory = workspace / "buildroot/license"
+    artifacts = read_json(directory / "SUMMARY.json").get("artifacts")
+    if not isinstance(artifacts, dict) or not artifacts:
+        raise ValueError("SPC dumped no license summary")
+    for name in sorted(artifacts):
+        if any(directory.glob(f"{glob.escape(name)}_LICENSE*.txt")):
+            continue
+        metadata = declared_artifacts(spc, [name], workspace, env)[name].get("metadata") or {}
+        files = metadata.get("license-files") or []
+        files = [files] if isinstance(files, str) else files
+        for index, declared in enumerate(files):
+            bundled = workspace / "spc-licenses" / declared.removeprefix("@/")
+            if not declared.startswith("@/") or not bundled.is_file():
+                raise ValueError(f"SPC found no license text {declared} for {name}")
+            suffix = "" if len(files) == 1 else f"_{index}"
+            shutil.copyfile(bundled, directory / f"{name}_LICENSE{suffix}.txt")
+        if not files:
+            raise ValueError(f"SPC declares no license text for {name}")
+
+
 def check_pinned_sources(package, sources):
-    downloaded = {row["name"]: row["sha256"] for row in sources}
+    downloaded = {row["name"]: row["sha256"] for row in sources if row["kind"] == "source"}
     for item in package["components"]:
-        if item["name"] in PINNED_SOURCES and downloaded.get(item["name"]) != item["sha256"]:
+        if (
+            item["name"] in PINNED_ARTIFACTS
+            and downloaded.get(PINNED_ARTIFACTS[item["name"]]) != item["sha256"]
+        ):
             raise ValueError(f"Downloaded {item['name']} differs from its planned checksum")
 
 
 def build_arguments(spc, package):
     return [
         str(spc),
-        "build",
+        "build:php",
         ",".join(package["extensions"]),
         "--build-cli",
         "--build-fpm",
         "--build-shared=" + ",".join(package["shared_extensions"]),
-        f"--with-added-patch={SPC_PATCH.resolve()}",
+        # Compilation reads only the prepared snapshot.
+        "--no-download",
     ]
 
 
-def bundle_host_libraries(root):
-    needed = set()
-    for path in binary_files(root, {b"\x7fELF"}):
-        needed.update(run(["patchelf", "--print-needed", path]).splitlines())
-    for name in sorted(needed.intersection(HOST_ELF)):
-        project, notice = HOST_ELF[name]
-        source = Path(run(["gcc", f"-print-file-name={name}"]).strip())
-        if not source.is_absolute() or not source.is_file():
-            raise ValueError(f"Missing build host library: {name}")
-        shutil.copyfile(source.resolve(), root / "extensions" / name)
-        shutil.copyfile(notice, root / "license" / f"{project}.copyright")
+def license_arguments(spc, package):
+    toolchain = ["llvm-compiler-rt"] if package["os"] == "linux" else []
+    return [
+        str(spc),
+        "dump-license",
+        "--for-packages=" + ",".join(spc_packages(package) + toolchain),
+        "--without-suggests",
+    ]
 
 
 def build_native(package, workspace, output, *, signing_identity="-", keychain=None):
@@ -300,42 +481,24 @@ def build_native(package, workspace, output, *, signing_identity="-", keychain=N
     if source_snapshot(workspace / "downloads") != package["sources"]:
         raise ValueError("PHP source bytes changed after preparation")
     spc = workspace / "spc"
-    env = environment(package)
-    # System changes are confined to disposable GitHub runners. Local qualification
-    # never installs compiler prerequisites implicitly.
-    doctor = [spc, "doctor"]
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        doctor.append("--auto-fix")
-    subprocess.run(doctor, cwd=workspace, env=env, check=True)
+    env = environment(package, github_token=False)
     subprocess.run(build_arguments(spc, package), cwd=workspace, env=env, check=True)
-    subprocess.run(
-        [
-            spc,
-            "dump-license",
-            "--for-extensions=" + ",".join(package["extensions"] + package["shared_extensions"]),
-        ],
-        cwd=workspace,
-        env=env,
-        check=True,
-    )
+    subprocess.run(license_arguments(spc, package), cwd=workspace, env=env, check=True)
+    complete_licenses(spc, workspace, env)
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         root = Path(temporary)
         for old, new in [("php", "php-cli"), ("php-fpm", "php-fpm")]:
             shutil.copy2(workspace / "buildroot/bin" / old, root / new)
+        modules = sorted((workspace / "buildroot/modules").glob("*.so"))
+        if sorted(path.stem for path in modules) != sorted(package["shared_extensions"]):
+            raise ValueError("SPC built a different set of shared PHP extensions")
         extensions = root / "extensions"
         extensions.mkdir()
-        for source in sorted((workspace / "buildroot").rglob("*.so")):
-            destination = extensions / source.name
-            if destination.exists():
-                raise ValueError(f"Duplicate PHP extension filename: {source.name}")
-            shutil.copy2(source, destination)
-        for name in package["shared_extensions"]:
-            if not (extensions / f"{name}.so").is_file():
-                raise ValueError(f"Missing shared PHP extension: {name}")
+        for source in modules:
+            shutil.copy2(source, extensions / source.name)
         shutil.copytree(workspace / "buildroot/license", root / "license")
         if package["os"] == "linux":
-            bundle_host_libraries(root)
             relocate_elf(root, {}, package["arch"])
         write_json(root / "PROVENANCE.json", package)
         if package["os"] == "darwin":
