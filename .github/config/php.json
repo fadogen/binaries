@@ -67,6 +67,14 @@
   "shared_extensions": [
     "xdebug"
   ],
+  "incompatible": {
+    "8.6": {
+      "igbinary": "3.2.17RC1",
+      "pdo_sqlsrv": "5.13.3",
+      "redis": "6.3.0",
+      "sqlsrv": "5.13.3"
+    }
+  },
   "spc": {
     "version": "3.0.0",
     "assets": {

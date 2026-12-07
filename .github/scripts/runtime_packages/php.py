@@ -162,6 +162,30 @@ def shipped_branches(name, available):
     return shipped
 
 
+def incompatible_releases(config, branch):
+    """The extension releases php.json records as failing to compile on `branch`.
+
+    The branch leaves such an extension out while SPC still resolves the
+    recorded release, and compiles it again from its next release on. Like a
+    missing DLL, a recorded extension may only be missing on the newest branches.
+    """
+    recorded = config["incompatible"]
+    unsupported = sorted(set(recorded) - set(config["supported"]))
+    if unsupported:
+        raise ValueError(
+            f"php.json records incompatible releases for unsupported PHP {', '.join(unsupported)}"
+        )
+    for name in sorted({name for releases in recorded.values() for name in releases}):
+        if name not in config["extensions"]:
+            raise ValueError(f"php.json records an incompatible release of {name}, which no build compiles")
+        shipped_branches(name, {major: name not in recorded.get(major, {}) for major in config["supported"]})
+    releases = recorded.get(branch, {})
+    for name, release in releases.items():
+        if not isinstance(release, str) or not release.strip():
+            raise ValueError(f"php.json records no release for the incompatible {name}")
+    return dict(sorted(releases.items()))
+
+
 def windows_dlls(windows, branches, releases):
     """The PECL DLLs of each branch's Windows package, keyed by extension name.
 
@@ -246,10 +270,12 @@ def php_plan(config, targets, cache):
                 shared_extensions = [
                     name for name in config["shared_extensions"] if name != "xdebug" or with_xdebug
                 ]
+                incompatible = incompatible_releases(config, major)
                 package.update(
                     engine="spc",
                     extensions=config["extensions"],
                     shared_extensions=shared_extensions,
+                    incompatible=incompatible,
                     licenses=config["licenses"],
                     downgrades=config["downgrades"],
                 )
@@ -277,6 +303,7 @@ def php_plan(config, targets, cache):
                             {
                                 "extensions": config["extensions"],
                                 "shared_extensions": shared_extensions,
+                                "incompatible": incompatible,
                                 "licenses": config["licenses"],
                             }
                         ),
@@ -329,6 +356,55 @@ def spc_download(arguments, workspace, env, *, sleep=time.sleep):
             raise subprocess.CalledProcessError(code, arguments)
         print(f"A download site failed, SPC downloads again in {wait} seconds", flush=True)
         sleep(wait)
+
+
+def release_arguments(spc, names):
+    return [
+        str(spc),
+        "download",
+        ",".join(f"ext-{name}" for name in names),
+        "--source-only",
+        "--no-alt",
+        "--retry=2",
+    ]
+
+
+def extension_releases(spc, names, workspace, env):
+    """The release SPC resolves for each named extension today.
+
+    SPC downloads their sources alone, apart from the build's, and its lock
+    names each release as the build's own download would.
+    """
+    if not names:
+        return {}
+    downloads = Path(workspace).resolve() / "releases"
+    if downloads.exists():
+        shutil.rmtree(downloads)
+    spc_download(release_arguments(spc, names), workspace, env | {"DOWNLOAD_PATH": str(downloads)})
+    locked = {
+        name: entry.get("version") for name, kind, _, entry in download_lock(downloads) if kind == "source"
+    }
+    releases = {}
+    for name in names:
+        release = locked.get(f"ext-{name}")
+        if not isinstance(release, str):
+            raise ValueError(f"SPC locked no release of ext-{name}")
+        releases[name] = release
+    return releases
+
+
+def withheld_extensions(incompatible, releases):
+    """The extensions a build leaves out, those still at the release recorded as failing."""
+    withheld = {}
+    for name, release in incompatible.items():
+        if releases[name] == release:
+            withheld[name] = release
+        else:
+            print(
+                f"ext-{name} {releases[name]} follows the incompatible {release}: the build compiles it",
+                flush=True,
+            )
+    return withheld
 
 
 def toolchain_download_arguments(spc):
@@ -465,9 +541,14 @@ def check_provenance(package, lock, declared):
         raise ValueError("SPC did not download " + ", ".join(sorted(missing)))
 
 
-def resolved_package(package, sources):
+def resolved_package(package, sources, withheld):
+    """The planned package as prepared: its source snapshot and the extensions it leaves out."""
     if not sources or not isinstance(sources, list):
         raise ValueError("Missing PHP source snapshot")
+    if not isinstance(withheld, dict) or any(
+        package["incompatible"].get(name) != release for name, release in withheld.items()
+    ):
+        raise ValueError("PHP leaves out an extension release php.json does not record as incompatible")
     keys = set()
     for source in sources:
         key = (source.get("name"), source.get("kind"))
@@ -481,7 +562,12 @@ def resolved_package(package, sources):
         ):
             raise ValueError("Invalid or duplicate PHP source fingerprint")
         keys.add(key)
-    return package | {"sources": sources, "deps": digest({"base": fingerprint(package), "sources": sources})}
+    return package | {
+        "extensions": [name for name in package["extensions"] if name not in withheld],
+        "withheld": withheld,
+        "sources": sources,
+        "deps": digest({"base": fingerprint(package), "withheld": withheld, "sources": sources}),
+    }
 
 
 def environment(package, *, github_token):
@@ -544,6 +630,8 @@ def check_downgrades(package, lock, sources, published):
 def prepare(package, workspace, cache, published=None):
     """Download and check the target's inputs, then describe them as a snapshot.
 
+    An extension SPC still resolves at a release php.json records as
+    incompatible with the branch is left out of the download and the build.
     `published` lists the sources of the package the target currently serves.
     """
     if package["packager"] != php_packager_digest():
@@ -570,7 +658,11 @@ def prepare(package, workspace, cache, published=None):
     # The doctor installs Zig and pkg-config into the workspace from SPC's
     # recipes; they are downloads like any source and enter the snapshot.
     subprocess.run(doctor_arguments(spc), cwd=workspace, env=authenticated, check=True)
-    spc_download(download_arguments(spc, package), workspace, authenticated)
+    incompatible = package["incompatible"]
+    releases = extension_releases(spc, list(incompatible), workspace, authenticated)
+    withheld = withheld_extensions(incompatible, releases)
+    built = [name for name in package["extensions"] if name not in withheld]
+    spc_download(download_arguments(spc, package | {"extensions": built}), workspace, authenticated)
     if package["os"] == "linux":
         spc_download(toolchain_download_arguments(spc), workspace, anonymous)
     lock = download_lock(workspace / "downloads")
@@ -579,7 +671,7 @@ def prepare(package, workspace, cache, published=None):
     sources = source_snapshot(workspace / "downloads")
     check_downgrades(package, lock, sources, published)
     check_pinned_sources(package, sources)
-    return resolved_package(package, sources)
+    return resolved_package(package, sources, withheld)
 
 
 def extract_bundled_licenses(archive, destination):
@@ -980,7 +1072,7 @@ def build_windows(package, output, cache):
 def validate_php_receipt(base, receipt, *, verified=True):
     expected = base
     if base["engine"] == "spc":
-        expected = resolved_package(base, receipt.get("sources"))
+        expected = resolved_package(base, receipt.get("sources"), receipt.get("withheld"))
         validate_corresponding_sources(receipt.get("corresponding_sources"))
     validate_receipt(expected, receipt, verified=verified)
     return expected

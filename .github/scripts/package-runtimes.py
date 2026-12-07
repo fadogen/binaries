@@ -179,7 +179,7 @@ def main():
         if package["service"] == "php":
             if package["engine"] == "spc":
                 prepared = read_json(inputs)
-                expected = resolved_package(package, prepared["sources"])
+                expected = resolved_package(package, prepared["sources"], prepared.get("withheld"))
                 if prepared != expected:
                     raise ValueError("Prepared PHP inputs differ from the frozen plan")
                 result = build_native(

@@ -62,6 +62,16 @@ concurrency group, described with the
   pins lower. Git artifacts carry no comparable version and are left out. A wanted
   downgrade passes only when `downgrades` in `php.json` names the artifact with that
   exact version.
+  A new PHP branch also ships before every extension compiles on it. `incompatible`
+  in `php.json` records, for each branch, the extension releases whose build fails
+  there, such as Redis 6.3.0 on PHP 8.6. Preparation first downloads those
+  extensions alone, in `releases/`, and reads the release SPC resolves for each. An
+  extension still at its recorded release is left out of the download, the build and
+  the qualification, and the prepared package lists it under `withheld`. Its next
+  release is compiled again with no change to the recipe: if that release fails
+  too, the target fails and keeps its published package until `incompatible`
+  records the new release. A record may only name the newest branches, as for a
+  missing DLL, and an extension recorded on every branch fails the plan.
   After each publication, a separate job compares the oldest published version of
   each artifact with the newest stable release of the Homebrew formula that
   `homebrew` in `php.json` maps it to, its versioned formulae included. Each

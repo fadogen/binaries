@@ -76,7 +76,10 @@ Optional sources that are not built are excluded. Full PHP versions and their
 official source checksums are frozen; no mutable nightly SPC executable is used.
 Windows planning pins PHP, Xdebug and Redis bytes. A new PHP branch may ship before
 Xdebug or the Redis DLL supports it, and gains them once they do. A DLL missing on
-an older branch fails the plan. SPC or extension-policy upgrades are explicit configuration changes.
+an older branch fails the plan. On macOS and Linux, an extension release that does
+not compile on a new branch is recorded under `incompatible` in `php.json`: that
+branch leaves the extension out until its next release, which it compiles again.
+SPC or extension-policy upgrades are explicit configuration changes.
 
 ## Build and verify locally
 
