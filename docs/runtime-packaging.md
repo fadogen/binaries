@@ -73,7 +73,8 @@ concurrency group, described with the
   commit whose recipe built the archive. Prebuilt host tools are not linked into
   PHP and are not mirrored. Only the publication job writes under `sources/`: each
   build hands over, as a workflow artifact, the files the bucket lacks, and the
-  publication checks them against the receipt before uploading.
+  publication checks them against the receipt before uploading. A record published
+  without its sources is built again, since only a build gathers them.
 - Windows PHP keeps the official NTS x64 ZIP. The manifest determines its compiler
   ABI; Xdebug and Redis versions and bytes are included in the fingerprint.
 - All macOS packaging targets ARM64 on macOS 26 runners. Linux uses Ubuntu 24.04

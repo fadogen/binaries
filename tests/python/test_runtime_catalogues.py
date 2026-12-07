@@ -79,6 +79,14 @@ class RuntimeCatalogueTests(unittest.TestCase):
         changed["deps"] = fingerprint(changed)
         self.assertEqual(selected_packages([changed], metadata), [changed])
 
+    def test_compiled_php_published_without_sources_is_built_again(self):
+        row = package("php", os="linux", arch="arm64", major="8.5", version="8.5.10") | {"engine": "spc"}
+        record = {"latest": "8.5.10", "deps": row["deps"]}
+        metadata = {catalogue_name(row): {"8.5": record}}
+        self.assertEqual(selected_packages([row], metadata), [row])
+        record["sources"] = []
+        self.assertEqual(selected_packages([row], metadata), [])
+
     def test_partial_success_keeps_other_platforms(self):
         mac = package("garage", os="darwin", arch="arm64")
         linux = package("garage", os="linux", arch="arm64")

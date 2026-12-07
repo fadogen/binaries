@@ -36,7 +36,15 @@ def selected_packages(packages, catalogues, *, force=False):
     for package in packages:
         previous = previous_record(package, catalogues)
         field = "version" if package["service"] == "sshpass" else "latest"
-        if force or previous.get(field) != package["version"] or previous.get("deps") != package["deps"]:
+        # Only a build gathers the corresponding source of compiled PHP, so a
+        # record published without it is built again until its sources are mirrored.
+        unsourced = package.get("engine") == "spc" and "sources" not in previous
+        if (
+            force
+            or unsourced
+            or previous.get(field) != package["version"]
+            or previous.get("deps") != package["deps"]
+        ):
             selected.append(package)
     return selected
 
