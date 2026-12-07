@@ -127,8 +127,12 @@ class SourceTests(unittest.TestCase):
             root = Path(temporary)
             repository(root / "highway", {"hwy/base.h": "highway"})
             repository(root / "libjxl", {"CMakeLists.txt": "jxl", ".gitignore": "build/\n"})
+            repository(root / "testdata", {"sample.jxl": "image"})
             git(root / "libjxl", "submodule", "add", "-q", str(root / "highway"), "third_party/highway")
+            git(root / "libjxl", "submodule", "add", "-q", str(root / "testdata"), "testdata")
             git(root / "libjxl", "commit", "-q", "-m", "submodule")
+            # SPC leaves the submodules a source does not name uninitialized.
+            git(root / "libjxl", "submodule", "deinit", "-q", "-f", "testdata")
             (root / "libjxl/build").mkdir()
             (root / "libjxl/build/cache.o").write_text("object")
             first = tree_archive(root / "libjxl", "libjxl-0123456789ab", root / "first.tar.gz")
@@ -146,6 +150,9 @@ class SourceTests(unittest.TestCase):
                 ],
             )
             self.assertTrue(all(member.mtime == 0 and member.uid == 0 for member in members.values()))
+            (root / "libjxl/testdata/sample.jxl").write_text("image")
+            with self.assertRaisesRegex(ValueError, "did not check out in submodule testdata"):
+                tree_archive(root / "libjxl", "libjxl-0123456789ab", root / "third.tar.gz")
 
     def test_the_complete_input_is_gathered_under_its_keys(self):
         with tempfile.TemporaryDirectory() as temporary:

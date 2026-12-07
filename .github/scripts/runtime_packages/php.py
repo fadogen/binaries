@@ -506,19 +506,36 @@ def check_licenses(package, workspace):
     return licenses
 
 
+def checked_out_files(tree):
+    """The files Git checks out in a tree, those of its submodules included.
+
+    SPC initializes only the submodules a source names. Another submodule stays
+    an empty directory that the build cannot read, so it is left out, and one
+    holding files Git did not check out is refused.
+    """
+    names = []
+    for entry in run(["git", "-C", tree, "ls-files", "-z", "--stage", "--recurse-submodules"]).split("\0"):
+        if not entry:
+            continue
+        details, name = entry.split("\t", 1)
+        if details.split(" ", 1)[0] != "160000":
+            names.append(name)
+            continue
+        path = tree / name
+        if path.is_symlink() or (path.exists() and (not path.is_dir() or any(path.iterdir()))):
+            raise ValueError(f"Git tree {tree.name} holds files Git did not check out in submodule {name}")
+    return sorted(names)
+
+
 def tree_archive(tree, prefix, destination):
-    """Write a reproducible tar.gz of the files Git tracks in a checked out tree.
+    """Write a reproducible tar.gz of the files Git checks out in a tree.
 
     Submodule files are included. Entries are sorted, owned by root, dated at
     the epoch and either executable or not, so the same tree yields the same
     bytes with the same zlib.
     """
     tree = Path(tree)
-    names = sorted(
-        name
-        for name in run(["git", "-C", tree, "ls-files", "-z", "--recurse-submodules"]).split("\0")
-        if name
-    )
+    names = checked_out_files(tree)
     if not names:
         raise ValueError(f"Git tree {tree.name} tracks no file")
     with (

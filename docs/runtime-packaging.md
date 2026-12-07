@@ -67,10 +67,12 @@ concurrency group, described with the
   PHP links libiconv, GMP, unixODBC, libheif and libde265 statically, all under the
   LGPL, which asks for the means to relink as well. Each package therefore mirrors
   its complete input to `binaries.fadogen.app`: every source archive SPC
-  downloaded, each Git tree as a reproducible `tar.gz` of the files it tracks,
-  submodules included, and SPC's source at its release tag. The build gathers them
-  before compiling, and `PROVENANCE.json` names them with the fadogen-binaries
-  commit whose recipe built the archive. Prebuilt host tools are not linked into
+  downloaded, each Git tree as a reproducible `tar.gz` of the files Git checks out,
+  with the submodules SPC initializes, and SPC's source at its release tag. A
+  submodule SPC leaves uninitialized, such as the test data of libjxl, takes no
+  part in the build and is left out. The build gathers these files before
+  compiling, and `PROVENANCE.json` names them with the fadogen-binaries commit
+  whose recipe built the archive. Prebuilt host tools are not linked into
   PHP and are not mirrored. Only the publication job writes under `sources/`: each
   build hands over, as a workflow artifact, the files the bucket lacks, and the
   publication checks them against the receipt before uploading. A record published
