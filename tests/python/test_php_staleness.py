@@ -73,16 +73,23 @@ class StalenessTests(unittest.TestCase):
             newest(API, "icu4c")
 
     def test_only_mapped_dependencies_behind_homebrew_are_reported(self):
-        rows = stale_dependencies(
+        rows, unresolved = stale_dependencies(
             CATALOGUES, {"icu": "icu4c@79", "unixodbc": "unixodbc", "curl": "curl"}, API
         )
         self.assertEqual(
             [(row["artifact"], row["version"], row["homebrew"]) for row in rows],
             [("icu", "release-77-1", "79.1"), ("unixodbc", "2.3.12", "2.3.14")],
         )
+        self.assertEqual(unresolved, {})
+
+    def test_a_mapping_homebrew_no_longer_resolves_does_not_hide_the_others(self):
+        rows, unresolved = stale_dependencies(CATALOGUES, {"icu": "icu4c", "unixodbc": "unixodbc"}, API)
+        self.assertEqual([row["artifact"] for row in rows], ["unixodbc"])
+        self.assertEqual(list(unresolved), ["icu"])
+        self.assertIn("icu4c", unresolved["icu"])
 
     def test_each_pair_of_versions_opens_one_issue_even_once_closed(self):
-        rows = stale_dependencies(CATALOGUES, {"icu": "icu4c@79", "unixodbc": "unixodbc"}, API)
+        rows, _ = stale_dependencies(CATALOGUES, {"icu": "icu4c@79", "unixodbc": "unixodbc"}, API)
         issues = FakeTracker([issue_title(rows[0])])
         self.assertEqual(report_stale(rows, issues), [issue_title(rows[1])])
         self.assertEqual(

@@ -71,11 +71,20 @@ def newest(api, formula):
 
 
 def stale_dependencies(catalogues, formulae, api):
-    rows = []
+    """The mapped dependencies behind Homebrew, and the mappings Homebrew no longer resolves.
+
+    A mapping that resolves to no formula or no stable release is set aside, so
+    that it cannot hold back the report of the other dependencies.
+    """
+    rows, unresolved = [], {}
     for artifact, published in sorted(published_versions(catalogues).items()):
         if artifact not in formulae:
             continue
-        latest = newest(api, formulae[artifact])
+        try:
+            latest = newest(api, formulae[artifact])
+        except Unavailable as error:
+            unresolved[artifact] = str(error)
+            continue
         if version_key(published["version"]) < version_key(latest):
             rows.append(
                 {
@@ -86,7 +95,7 @@ def stale_dependencies(catalogues, formulae, api):
                     "targets": sorted(published["targets"]),
                 }
             )
-    return rows
+    return rows, unresolved
 
 
 def issue_title(row):

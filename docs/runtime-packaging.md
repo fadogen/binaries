@@ -65,7 +65,8 @@ concurrency group, described with the
   some dependencies on purpose, and PHP's own releases must keep shipping. An
   artifact SPC locks without a version is read from its file name, and SQLite,
   whose file name encodes its version as digits only, stays out of the report
-  until SPC locks one.
+  until SPC locks one. A mapping that Homebrew no longer resolves is set aside so
+  that the other dependencies are still reported, then fails the job.
   SPC sends `GITHUB_TOKEN` to some hosts outside GitHub, compiler-rt's download
   among them, so only the doctor and the main download receive it.
   Linux PHP is compiled by Zig against glibc 2.17 symbols, so it runs on any glibc

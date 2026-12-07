@@ -140,8 +140,14 @@ def main():
     if args.command == "report-stale":
         compiled = [row for row in read_json(args.plan)["packages"] if row["engine"] == "spc"]
         catalogues = metadata(compiled, args.metadata, remote=False)
-        rows = stale_dependencies(catalogues, read_json(".github/config/php.json")["homebrew"], FormulaAPI())
-        print(json.dumps({"stale": rows, "opened": report_stale(rows, tracker(args.repository))}))
+        rows, unresolved = stale_dependencies(
+            catalogues, read_json(".github/config/php.json")["homebrew"], FormulaAPI()
+        )
+        opened = report_stale(rows, tracker(args.repository))
+        print(json.dumps({"stale": rows, "opened": opened, "unresolved": unresolved}))
+        if unresolved:
+            # The other dependencies are reported: only these mappings need fixing.
+            raise RuntimeError(f"Homebrew mappings to fix in php.json: {', '.join(sorted(unresolved))}")
         return
     document, directory = read_json(args.plan), Path(args.output)
     packages = document["packages"]
