@@ -43,7 +43,7 @@ class Harness:
     def argv(self, arguments):
         return process_command(arguments) if self.native else list(map(str, arguments))
 
-    def command(self, arguments, *, env=None, input=None):
+    def command(self, arguments, *, env=None, input=None, timeout=90):
         self.counter += 1
         result = subprocess.run(
             self.argv(arguments),
@@ -52,7 +52,7 @@ class Harness:
             capture_output=True,
             text=True,
             input=input,
-            timeout=90,
+            timeout=timeout,
         )
         write_json(
             self.evidence / f"command-{self.counter}.json",
@@ -250,6 +250,41 @@ def sshpass(harness, package):
     )
 
 
+def vp(harness, package):
+    windows = package["os"] == "windows"
+    executable = harness.root / ("vp.exe" if windows else "vp")
+    # The probe the official installers run before they hand over to the binary.
+    require(
+        harness.command([executable, "--help"], env={"VP_SELF_SETUP_SUPPORT_CHECK": "1"}).split()
+        == ["vite-plus-self-setup-v1"],
+        "vp does not set itself up as the installers expect",
+    )
+    # The hand-over itself, into a home of its own: the binary deploys itself,
+    # installs the vite-plus package its lockfile pins, and sets up its shims.
+    home = harness.scratch / "vite plus home"
+    setup = harness.command(
+        [executable],
+        env={
+            "VP_HOME": str(home),
+            "VP_SELF_SETUP_SHELL": "powershell" if windows else "sh",
+            "VP_SELF_SETUP_NO_MODIFY_PATH": "1",
+            "CI": "1",
+            **({"USERPROFILE": str(harness.scratch)} if windows else {}),
+        },
+        timeout=600,
+    )
+    require(
+        ("$script:InstallDir = " if windows else "INSTALL_DIR=") in setup,
+        "vp did not report the directories it was set up in",
+    )
+    installed = home / "bin" / ("vp.exe" if windows else "vp")
+    version = harness.command([installed, "--version"], env={"VP_HOME": str(home)})
+    require(
+        version.splitlines()[0] == f"vp v{package['version']}",
+        f"The installed vp is not {package['version']}",
+    )
+
+
 def websocket(port):
     stream = socket.create_connection(("127.0.0.1", port), timeout=10)
     key = base64.b64encode(os.urandom(16)).decode()
@@ -348,6 +383,7 @@ CHECKS = {
     "typesense": typesense,
     "sshpass": sshpass,
     "reverb": reverb,
+    "vp": vp,
 }
 
 
@@ -374,18 +410,19 @@ def verify(package, receipt, output):
         root = scratch / "first location"
         root.mkdir()
         if package["os"] == "windows":
+            # PHP keeps its files below one directory, the other runtimes at the root.
+            prefix = f"php-{package['version']}/" if package["service"] == "php" else ""
             with zipfile.ZipFile(archive) as compressed:
-                prefix = f"php-{package['version']}/"
                 for member in compressed.namelist():
                     require(
                         member.startswith(prefix)
                         and ".." not in Path(member).parts
                         and "\\" not in member
                         and ":" not in member,
-                        "Unsafe Windows PHP archive member",
+                        "Unsafe Windows archive member",
                     )
                 compressed.extractall(root)
-            root = root / f"php-{package['version']}"
+            root = root / prefix
         else:
             with tarfile.open(archive) as compressed:
                 compressed.extractall(root, filter="data")

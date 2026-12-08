@@ -1,5 +1,7 @@
 """Resolve official upstream objects; builders consume only the frozen URLs and hashes."""
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -35,6 +37,52 @@ def composer_release(document):
     if release.get("path") != f"/download/{release['version']}/composer.phar":
         raise ValueError("Unexpected Composer download path")
     return release
+
+
+# The npm suffix of each platform binary of vite-plus, the one its installer picks.
+VP_PLATFORMS = {
+    ("darwin", "arm64"): "darwin-arm64",
+    ("linux", "arm64"): "linux-arm64-gnu",
+    ("linux", "x86_64"): "linux-x64-gnu",
+    ("windows", "x86_64"): "win32-x64-msvc",
+}
+
+
+def vp_release(document, license):
+    """The version npm tags latest for vite-plus, under the license the configuration declares."""
+    version = document.get("version")
+    if document.get("name") != "vite-plus" or not isinstance(version, str):
+        raise ValueError("Missing vite-plus release")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("vite-plus latest is not a stable release")
+    if document.get("license") != license:
+        raise ValueError(f"vite-plus {version} declares {document.get('license')}, not {license}")
+    return version
+
+
+def vp_package(target):
+    """The npm package that holds the vp binary of `target`."""
+    return f"@voidzero-dev/vite-plus-cli-{VP_PLATFORMS[(target['os'], target['arch'])]}"
+
+
+def vp_platform_package(document, target, version):
+    """The tarball npm serves for the vp binary of one target, and its SHA-512 integrity."""
+    name = vp_package(target)
+    if document.get("name") != name or document.get("version") != version:
+        raise ValueError(f"npm metadata does not describe {name}@{version}")
+    dist = document.get("dist") or {}
+    url = f"https://registry.npmjs.org/{name}/-/{name.split('/')[1]}-{version}.tgz"
+    if dist.get("tarball") != url:
+        raise ValueError(f"Unexpected tarball for {name}@{version}")
+    integrity = dist.get("integrity")
+    if not isinstance(integrity, str) or not re.fullmatch(r"sha512-[A-Za-z0-9+/]{85}[AQgw]==", integrity):
+        raise ValueError(f"No SHA-512 integrity for {name}@{version}")
+    return url, integrity
+
+
+def npm_integrity(path):
+    """The Subresource Integrity string npm records for the bytes at `path`."""
+    return "sha512-" + base64.b64encode(hashlib.sha512(Path(path).read_bytes()).digest()).decode()
 
 
 def stable_release(document):
@@ -133,6 +181,10 @@ class SourceCache:
         if expected is not None and checksum != expected:
             raise ValueError(f"Cached upstream checksum mismatch: {url}")
         return {"url": url, "sha256": checksum}
+
+    def content(self, source):
+        """The cached bytes of a source this cache resolved."""
+        return self.directory / f"{source['sha256']}.tar.gz"
 
     def prune(self, packages):
         retained = set()

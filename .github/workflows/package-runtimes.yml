@@ -42,7 +42,7 @@ on:
         description: Runtime to check
         type: choice
         default: all
-        options: [all, composer, garage, typesense, sshpass, reverb]
+        options: [all, composer, garage, typesense, sshpass, reverb, vp]
       force:
         description: Repackage even when inputs are unchanged
         type: boolean

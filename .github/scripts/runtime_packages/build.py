@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import zipfile
 from pathlib import Path
 
 from native_packages.archive import create_archive
@@ -24,6 +25,31 @@ def extract(source, destination):
         archive.extractall(destination, filter="data")
 
 
+# What the vp installer keeps from its npm package: the binary, the lockfile
+# its first start installs the vite-plus package from, and on Windows the
+# trampoline it copies as each shim.
+VP_FILES = {
+    "windows": ["vp.exe", "vp-shim.exe", "vp-install-lock.yaml"],
+    "unix": ["vp", "vp-install-lock.yaml"],
+}
+
+
+def assemble_vp(package, root, cache):
+    binary, notice = (
+        next(row for row in package["components"] if row["name"] == name) for name in ["vp", "license"]
+    )
+    with tempfile.TemporaryDirectory() as temporary:
+        extract(Downloader(cache).fetch(binary["url"], binary["sha256"]), temporary)
+        files = VP_FILES["windows" if package["os"] == "windows" else "unix"]
+        for name in files:
+            source = Path(temporary) / "package" / name
+            if not source.is_file():
+                raise ValueError(f"vp package has no {name}")
+            shutil.copyfile(source, root / name)
+    (root / files[0]).chmod(0o755)
+    shutil.copyfile(Downloader(cache).fetch(notice["url"], notice["sha256"]), root / "LICENSE")
+
+
 def assemble_runtime(package, root, cache, *, signing_identity="-", keychain=None):
     if package["packager"] != packager_digest():
         raise ValueError("Runtime packager changed after planning")
@@ -38,6 +64,14 @@ def assemble_runtime(package, root, cache, *, signing_identity="-", keychain=Non
         relative_link(root / package["service"], root / "bin" / package["service"])
         return
     root.mkdir()
+    if package["engine"] == "npm":
+        assemble_vp(package, root, cache)
+        if package["os"] == "darwin":
+            relocate_macho(root, {})
+            sign_macho(root, signing_identity, keychain)
+        elif package["os"] == "linux":
+            relocate_elf(root, {}, package["arch"])
+        return
     component = package["components"][0]
     source = Downloader(cache).fetch(component["url"], component["sha256"])
     if package["engine"] == "phar":
@@ -124,6 +158,16 @@ def assemble_runtime(package, root, cache, *, signing_identity="-", keychain=Non
         raise ValueError(f"Unknown runtime engine: {package['engine']}")
 
 
+def create_zip(tree, destination):
+    """A Windows archive of `tree`, its files at the root, with fixed times and order."""
+    with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        for path in sorted(tree.rglob("*")):
+            if path.is_file():
+                info = zipfile.ZipInfo(path.relative_to(tree).as_posix(), (1980, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                archive.writestr(info, path.read_bytes())
+
+
 def build(package, output, cache, *, signing_identity="-", keychain=None):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -144,7 +188,10 @@ def build(package, output, cache, *, signing_identity="-", keychain=None):
             },
         )
         archive = output / package["filename"]
-        create_archive(tree, archive, ".")
+        if package["os"] == "windows":
+            create_zip(tree, archive)
+        else:
+            create_archive(tree, archive, ".")
     checksum = file_digest(archive)
     archive = archive.rename(output / archive_name(package, checksum))
     return package | {"filename": archive.name, "sha256": checksum, "bytes": archive.stat().st_size}
