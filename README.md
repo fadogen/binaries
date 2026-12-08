@@ -3,7 +3,7 @@
 Native runtimes downloaded by [Fadogen](https://github.com/fouteox/fadogen-app).
 Database and cache engines are **repackaged from Homebrew bottles**, together with
 their runtime dependencies. Users do not install Homebrew. PHP continues to use
-static-php-cli. Composer, Garage, sshpass, Typesense and Reverb share one runtime
+static-php-cli. Composer, Garage, sshpass, Typesense, Reverb and vp share one runtime
 packager and publisher; PHP reuses its verification and publication workflow.
 
 ## Service catalogue
@@ -51,6 +51,7 @@ architectures. PHP also uses a Windows x64 runner to execute its CLI and CGI.
 | Typesense | Official macOS/Linux archives, with the GPL-3.0 text of the release tag | Health, version, collection indexing, search after restart |
 | sshpass | Homebrew macOS ARM64 bottle | Version and controlling-terminal password exchange |
 | Reverb | Committed source and Composer lock from [`fouteox/fadogen-reverb`](https://github.com/fouteox/fadogen-reverb) | WebSocket upgrade, subscription, signed event broadcast, restart |
+| vp | npm platform packages of [vite-plus](https://github.com/voidzero-dev/vite-plus), checked against npm's SHA-512, with the MIT text of the release tag, on Windows x64 too | Self-setup probe, self-setup into a fresh home, version of the installed command |
 | PHP | Pinned stable static-php-cli on Unix; official NTS x64 ZIP on Windows | CLI and FPM/CGI requests, extensions, SQLite persistence, Intl, Sodium, GD, Xdebug |
 
 `.github/config/runtimes.json` selects utilities; `.github/config/php.json` selects

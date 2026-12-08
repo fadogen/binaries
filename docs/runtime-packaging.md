@@ -26,6 +26,19 @@ concurrency group, described with the
   `LICENSE` at the package root. A plan without it is refused. Its corresponding
   source is the GitHub archive of the release tag, hashed at plan time and mirrored
   on binaries.fadogen.app. Composer and Reverb declare MIT in `runtimes.json`.
+- vp, the vite-plus command, comes from the platform package npm publishes for
+  each target, `@voidzero-dev/vite-plus-cli-<platform>`, at the version npm tags
+  `latest` for `vite-plus`. The plan refuses a version that is not X.Y.Z, a
+  license other than the MIT `runtimes.json` declares, and a tarball URL other
+  than the registry's own, then checks the downloaded bytes against the SHA-512
+  integrity npm records. The archive keeps what the official installers keep:
+  the binary, `vp-install-lock.yaml`, from which its first start installs the
+  vite-plus package with pinned integrities, and on Windows `vp-shim.exe`, the
+  trampoline its shims copy. The npm package has no license file, so the plan
+  adds `LICENSE` from the repository at the release tag. vp is the one utility
+  published for Windows x64, from `windows_targets`. Qualification runs the
+  installers' hand-over, the binary setting itself up in a fresh home, then the
+  version of the command it installed.
 - Reverb retains its Laravel application, dependency lock and tests in
   `fouteox/fadogen-reverb`. Binaries installs the exact committed lock and audits
   production dependencies before assembling the package. It never publishes a
@@ -167,4 +180,5 @@ Reverb. Publication alone does not implement that UI behavior.
 - [Typesense installation](https://typesense.org/docs/guide/install-typesense.html)
 - [Garage quick start](https://garagehq.deuxfleurs.fr/documentation/quick-start/)
 - [Laravel Reverb](https://laravel.com/docs/12.x/reverb)
+- [vite-plus installer](https://viteplus.dev/install.sh)
 - [GitHub's macOS signing procedure](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications)

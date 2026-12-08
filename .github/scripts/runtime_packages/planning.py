@@ -9,7 +9,17 @@ from native_packages.copyleft import HomebrewSources, copyleft, source
 from native_packages.homebrew import FormulaAPI, version_key
 from native_packages.planning import archive_name, fingerprint, identity
 
-from .sources import SourceCache, composer_release, get_json, request, stable_release
+from .sources import (
+    SourceCache,
+    composer_release,
+    get_json,
+    npm_integrity,
+    request,
+    stable_release,
+    vp_package,
+    vp_platform_package,
+    vp_release,
+)
 
 
 def packager_digest():
@@ -27,6 +37,24 @@ def composer_source(cache):
     with urlopen(request(url + ".sha256sum"), timeout=60) as response:
         checksum = response.read().decode().split()[0]
     return {"name": "composer", "version": release["version"], **cache.source(url, expected=checksum)}
+
+
+def vp_components(target, version, cache):
+    """The vp binary npm publishes for `target`, checked against npm's SHA-512, and the MIT text of its tag.
+
+    The npm package carries no license file: the text comes from the vite-plus
+    repository at the release tag, hashed like the archive.
+    """
+    metadata = get_json(f"https://registry.npmjs.org/{vp_package(target)}/{version}")
+    url, integrity = vp_platform_package(metadata, target, version)
+    binary = cache.source(url)
+    if npm_integrity(cache.content(binary)) != integrity:
+        raise ValueError(f"npm integrity mismatch: {url}")
+    notice = f"https://raw.githubusercontent.com/voidzero-dev/vite-plus/v{version}/LICENSE"
+    return [
+        {"name": "vp", "version": version, "integrity": integrity, **binary},
+        {"name": "license", **cache.source(notice)},
+    ]
 
 
 def declared_sources(tool, license, cache, *, tag=None):
@@ -60,6 +88,10 @@ def plan(config, cache, *, tools=None):
         targets = [{"os": "any", "arch": "any", "runner": "ubuntu-24.04"}] if universal else config["targets"]
         if tool == "sshpass":
             targets = [target for target in targets if target["os"] == "darwin"]
+        if tool == "vp":
+            # vp also runs on Windows, which no other tool of this catalogue serves.
+            targets = [*targets, *config["windows_targets"]]
+            vp_version = vp_release(get_json("https://registry.npmjs.org/vite-plus/latest"), licenses[tool])
         for target in targets:
             package = {"service": tool, **target, "packager": packager_digest()}
             if tool in {"garage", "sshpass"}:
@@ -78,6 +110,13 @@ def plan(config, cache, *, tools=None):
                     engine="phar",
                     version=component["version"],
                     components=[component],
+                    corresponding_sources=declared_sources(tool, licenses[tool], cache),
+                )
+            elif tool == "vp":
+                package.update(
+                    engine="npm",
+                    version=vp_version,
+                    components=vp_components(target, vp_version, cache),
                     corresponding_sources=declared_sources(tool, licenses[tool], cache),
                 )
             elif tool == "typesense":
