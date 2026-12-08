@@ -1,12 +1,14 @@
 """Keep the existing Windows vendor source, with explicit structural validation."""
 
 import json
+import os
 import re
 import struct
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.error import HTTPError
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from .common import file_digest, retry_network, run
@@ -46,8 +48,18 @@ def vendor_source(service, version):
     raise Unavailable(f"No Windows distribution configured for: {service}")
 
 
+def _request(url, *, method="GET", headers=None):
+    """A request that carries the workflow's token to the GitHub API only:
+    an anonymous call shares the runner address's hourly limit."""
+    headers = {"User-Agent": "Fadogen-Binaries", **(headers or {})}
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if urlparse(url).hostname == "api.github.com" and token:
+        headers["Authorization"] = f"Bearer {token}"
+    return Request(url, method=method, headers=headers)
+
+
 def _open(url, *, method="GET", headers=None):
-    request = Request(url, method=method, headers={"User-Agent": "Fadogen-Binaries", **(headers or {})})
+    request = _request(url, method=method, headers=headers)
     return retry_network(lambda: urlopen(request, timeout=60))
 
 
