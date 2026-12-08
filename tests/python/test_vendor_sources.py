@@ -7,12 +7,13 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[2] / ".github/scripts"
 sys.path.insert(0, str(SCRIPTS))
 from native_packages.common import read_json, write_json
 from native_packages.homebrew import Unavailable
-from native_packages.vendor import VendorSources, build_windows, vendor_source
+from native_packages.vendor import REDIS_RELEASES, VendorSources, _request, build_windows, vendor_source
 from test_planning import formula
 
 spec = importlib.util.spec_from_file_location("package_services", SCRIPTS / "package-services.py")
@@ -146,6 +147,30 @@ class WindowsPlanTests(unittest.TestCase):
         document = self.plan(sources(set()))
         self.assertEqual(document["packages"], [])
         self.assertEqual(document["unavailable"][0]["id"], "redis-8-windows-x86_64")
+
+
+class GitHubTokenTests(unittest.TestCase):
+    def test_the_release_listing_carries_the_workflow_token(self):
+        with mock.patch.dict("os.environ", {"GH_TOKEN": "workflow-token"}, clear=True):
+            request = _request(REDIS_RELEASES)
+        self.assertEqual(request.get_header("Authorization"), "Bearer workflow-token")
+
+    def test_github_token_stands_in_for_gh_token(self):
+        with mock.patch.dict("os.environ", {"GITHUB_TOKEN": "actions-token"}, clear=True):
+            request = _request(REDIS_RELEASES)
+        self.assertEqual(request.get_header("Authorization"), "Bearer actions-token")
+
+    def test_the_token_never_leaves_for_another_host(self):
+        archive = vendor_source("redis", "8.6.2")[0]
+        with mock.patch.dict("os.environ", {"GH_TOKEN": "workflow-token"}, clear=True):
+            request = _request(archive, headers={"Range": "bytes=0-0"})
+        self.assertIsNone(request.get_header("Authorization"))
+        self.assertEqual(request.get_header("Range"), "bytes=0-0")
+
+    def test_without_a_token_the_listing_stays_anonymous(self):
+        with mock.patch.dict("os.environ", {}, clear=True):
+            request = _request(REDIS_RELEASES)
+        self.assertIsNone(request.get_header("Authorization"))
 
 
 if __name__ == "__main__":

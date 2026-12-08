@@ -77,6 +77,8 @@ jobs:
       - name: Freeze upstream inputs
         id: plan
         env:
+          # The Redis for Windows release listing goes through the GitHub API.
+          GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force_rebuild }}
           FILTER_OS: ${{ inputs.filter_os }}
           EVENT: ${{ github.event_name }}
