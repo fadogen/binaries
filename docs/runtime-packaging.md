@@ -145,7 +145,11 @@ concurrency group, described with the
   and the license texts of each module `go version -m` reads from the binary,
   copied from the module cache the build filled, and `SOURCES.txt` names where the
   exact source of each one is downloaded, which the MPL asks of a binary. A module
-  without a license text, or under a GNU license, fails the build. Qualification checks the release and
+  without a license text, or under a GNU license, fails the build. SPC would add
+  the Caddy modules of Mercure and Vulcain, both under the AGPL, which PHP cannot
+  be combined with: the recipe keeps only the Brotli encoder that Octane's
+  Caddyfile asks for, and builds with the `nomercure` tag, so FrankenPHP links no
+  Mercure hub of its own. Qualification checks the release and
   the PHP version FrankenPHP reports, the release Laravel Octane reads from
   `frankenphp build-info`, below whose floor Octane would offer its own download,
   its thread safety, the extension probe through

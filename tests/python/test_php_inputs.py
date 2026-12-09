@@ -127,6 +127,8 @@ class PhpInputTests(unittest.TestCase):
             "SPC_TOOLCHAIN": "x",
             "SPC_DEFAULT_LDFLAGS": "-Wl,-dead_strip",
             "SPC_EXTRA_PHP_VARS": "ac_cv_func_epoll_pwait2=yes",
+            "SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES": "--with github.com/dunglas/mercure/caddy",
+            "SPC_CMD_VAR_FRANKENPHP_GO_TAGS": "",
         }
         with patch.dict(os.environ, inherited):
             authenticated = environment(PACKAGE, github_token=True)
@@ -138,6 +140,9 @@ class PhpInputTests(unittest.TestCase):
             self.assertNotIn("GITHUB_USER", result)
             self.assertNotIn("SPC_LIBC", result)
             self.assertNotIn("SPC_TOOLCHAIN", result)
+            # PHP's own build has no Caddy, whatever the environment says.
+            self.assertNotIn("SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES", result)
+            self.assertNotIn("SPC_CMD_VAR_FRANKENPHP_GO_TAGS", result)
         self.assertNotIn("GITHUB_TOKEN", anonymous)
         self.assertEqual(anonymous["SPC_TARGET"], "x86_64-linux-gnu.2.17")
         arm = environment(PACKAGE | {"arch": "arm64"}, github_token=False)
@@ -151,6 +156,18 @@ class PhpInputTests(unittest.TestCase):
         # glibc 2.17 has no epoll_pwait2, whatever Zig's headers declare.
         self.assertEqual(anonymous["SPC_EXTRA_PHP_VARS"], "ac_cv_have_decl_epoll_pwait2=no")
         self.assertNotIn("SPC_EXTRA_PHP_VARS", macos)
+
+    def test_frankenphp_links_no_agpl_module(self):
+        # SPC's env.ini adds Mercure and Vulcain, both under the AGPL.
+        inherited = {"SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES": "--with github.com/dunglas/mercure/caddy"}
+        with patch.dict(os.environ, inherited):
+            for platform in [{}, {"os": "darwin", "arch": "arm64"}]:
+                result = environment(PACKAGE | {"service": "frankenphp"} | platform, github_token=False)
+                modules = result["SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES"]
+                self.assertEqual(modules, "--with github.com/dunglas/caddy-cbrotli")
+                self.assertNotIn("mercure", modules)
+                self.assertNotIn("vulcain", modules)
+                self.assertEqual(result["SPC_CMD_VAR_FRANKENPHP_GO_TAGS"], "nomercure")
 
     def test_downloaded_pinned_sources_must_match_their_planned_bytes(self):
         planned = [

@@ -76,7 +76,23 @@ PRERELEASES = ["dev", "alpha", "beta", "pre", "rc"]
 TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_USER"}
 
 # The recipe owns the toolchain: an inherited selection would change the build.
-TOOLCHAIN_VARIABLES = {"SPC_LIBC", "SPC_TARGET", "SPC_TOOLCHAIN", "SPC_DEFAULT_LDFLAGS", "SPC_EXTRA_PHP_VARS"}
+TOOLCHAIN_VARIABLES = {
+    "SPC_LIBC",
+    "SPC_TARGET",
+    "SPC_TOOLCHAIN",
+    "SPC_DEFAULT_LDFLAGS",
+    "SPC_EXTRA_PHP_VARS",
+    "SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES",
+    "SPC_CMD_VAR_FRANKENPHP_GO_TAGS",
+}
+
+# SPC's env.ini adds the Caddy modules of Mercure and Vulcain to every FrankenPHP.
+# Both are under the AGPL, which PHP cannot be combined with, and Octane needs
+# neither: its Caddyfile names Mercure only when the application configures a hub.
+# Caddy keeps the Brotli encoder that Caddyfile asks for, and the `nomercure` tag
+# leaves out the Mercure hub FrankenPHP itself would link.
+FRANKENPHP_XCADDY_MODULES = "--with github.com/dunglas/caddy-cbrotli"
+FRANKENPHP_GO_TAGS = "nomercure"
 
 # PHP 8.6's configure defines HAVE_EPOLL_PWAIT2 when the headers declare
 # epoll_pwait2, even after the link test failed. Zig's glibc headers declare it,
@@ -668,6 +684,9 @@ def environment(package, *, github_token):
         result["SPC_EXTRA_PHP_VARS"] = LINUX_CONFIGURE_VARIABLES
     else:
         result["SPC_DEFAULT_LDFLAGS"] = MACOS_LDFLAGS
+    if package["service"] == "frankenphp":
+        result["SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES"] = FRANKENPHP_XCADDY_MODULES
+        result["SPC_CMD_VAR_FRANKENPHP_GO_TAGS"] = FRANKENPHP_GO_TAGS
     return result
 
 
