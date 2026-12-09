@@ -519,8 +519,10 @@ def download_sources(arguments, spc, workspace, env, shipped, *, sleep=time.slee
     When SPC still fails after its waits, each shipped archive source it has
     not downloaded yet is tried alone. Those whose site fails come from the
     archive the catalogue ships through a custom URL, and the download runs
-    again, the other sources still from upstream. Returns the shipped rows it
-    took, by name.
+    again, the other sources still from upstream. The shipped sources can name
+    more than the target requests, the sibling's among them, and SPC resolves
+    the requested ones only as it downloads. Returns the shipped rows the build
+    downloaded, by name.
     """
     workspace = Path(workspace)
     taken = {}
@@ -540,27 +542,35 @@ def download_sources(arguments, spc, workspace, env, shipped, *, sleep=time.slee
                 raise
             for name in failed:
                 taken[name] = shipped[name]
-                print(
-                    f"::warning::The site of {name} failed: SPC takes {name} {shipped[name]['version']} "
-                    f"from {shipped[name]['url']}, the archive the catalogue ships",
-                    flush=True,
-                )
-    record_shipped_versions(workspace / "downloads", taken)
+                print(f"The site of {name} failed: the download takes it from the catalogue", flush=True)
+    taken = record_shipped_versions(workspace / "downloads", taken)
+    for name, row in sorted(taken.items()):
+        print(
+            f"::warning::The site of {name} failed: SPC took {name} {row['version']} "
+            f"from {row['url']}, the archive the catalogue ships",
+            flush=True,
+        )
     return taken
 
 
 def record_shipped_versions(downloads, taken):
     """Check each source taken from the catalogue and lock the version it ships.
 
-    SPC locks no version for a custom URL. The shipped version is the one
-    upstream's download locked for the same bytes.
+    SPC applies a custom URL only to a source the build requests, so a taken
+    source absent from the lock never entered the build and is left out. SPC
+    locks no version for a custom URL. The shipped version is the one
+    upstream's download locked for the same bytes. Returns the taken sources
+    the build downloaded.
     """
     if not taken:
-        return
+        return {}
     downloads = Path(downloads).resolve()
     cache = read_json(downloads / ".cache.json")
+    downloaded = {}
     for name, row in taken.items():
         entry = (cache.get(name) or {}).get("source")
+        if entry is None:
+            continue
         if (
             not isinstance(entry, dict)
             or entry.get("cache_type") != "archive"
@@ -572,7 +582,9 @@ def record_shipped_versions(downloads, taken):
         if not path.is_relative_to(downloads) or not path.is_file() or file_digest(path) != row["sha256"]:
             raise ValueError(f"Downloaded {name} differs from the archive the catalogue ships")
         entry["version"] = row["version"]
+        downloaded[name] = row
     write_json(downloads / ".cache.json", cache)
+    return downloaded
 
 
 def release_arguments(spc, names):

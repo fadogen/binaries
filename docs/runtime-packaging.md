@@ -77,8 +77,10 @@ concurrency group, described with the
   fingerprint read as they would have from upstream. The lock check accepts that
   URL for those sources only. The target's own record comes first, then the record
   of the other compiled service on the same branch and target, which a FrankenPHP
-  never published relies on. The run shows each source taken from the catalogue as
-  a warning. A source the catalogue does not ship, a Git tree or a download SPC
+  never published relies on. Those records can ship more than the target requests,
+  and SPC resolves the requested sources only as it downloads, so a shipped source
+  the lock never names stays out of the build and out of the lock check. The run
+  shows each source the build took from the catalogue as a warning. A source the catalogue does not ship, a Git tree or a download SPC
   programs itself still fails the preparation step: the target keeps its published
   package, and the next run retries.
   Compilation then reads only the snapshot.

@@ -498,6 +498,21 @@ class CatalogueFallbackTests(unittest.TestCase):
         self.assertEqual(probes, ["imap", "libtiff"])
         self.assertIn("::warning::The site of libtiff failed", output.getvalue())
 
+    def test_a_shipped_source_the_target_does_not_request_stays_out_of_what_it_took(self):
+        # FrankenPHP leaves imap out while the PHP record beside it ships imap.
+        with tempfile.TemporaryDirectory() as temporary, redirect_stdout(StringIO()) as output:
+            taken, _ = self.download(
+                temporary,
+                {"libtiff": SHIPPED_TIFF, "imap": SHIPPED_IMAP},
+                needed=["curl", "libtiff"],
+                down=["libtiff", "imap"],
+            )
+            self.assertEqual(taken, {"libtiff": SHIPPED_TIFF})
+            lock = {name: entry for name, _, _, entry in download_lock(Path(temporary) / "downloads")}
+            self.assertEqual(sorted(lock), ["curl", "libtiff"])
+        self.assertIn("::warning::The site of libtiff failed", output.getvalue())
+        self.assertNotIn("::warning::The site of imap failed", output.getvalue())
+
     def test_the_lock_check_accepts_a_taken_source_only_from_its_shipped_url(self):
         taken = {"libtiff": SHIPPED_TIFF}
         check_provenance(
