@@ -428,17 +428,20 @@ def verify(package, receipt, output):
                 compressed.extractall(root, filter="data")
         root = root.rename(scratch / "relocated runtime with spaces")
         harness = Harness(root, scratch, evidence, native=native)
+        modules = None
         try:
             if native and platform.system() == "Linux":
                 verify_linux_libraries(root, evidence)
-            if package["service"] == "php":
-                from .php_smoke import php
+            if package["service"] in ["php", "frankenphp"]:
+                from . import php_smoke
 
-                php(harness, package)
+                modules = getattr(php_smoke, package["service"])(harness, package)
             else:
                 CHECKS[package["service"]](harness, package)
         finally:
             harness.close()
     require(file_digest(archive) == receipt["sha256"], "Archive changed during qualification")
     write_json(evidence / "result.json", {"passed": True, "sha256": receipt["sha256"], "relocated": True})
-    return receipt | {"verified_sha256": receipt["sha256"]}
+    # A compiled package records the modules its CLI loaded, which publication compares.
+    loaded = {"modules": modules} if modules is not None and package.get("engine") == "spc" else {}
+    return receipt | {"verified_sha256": receipt["sha256"]} | loaded

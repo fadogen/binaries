@@ -53,6 +53,7 @@ architectures. PHP also uses a Windows x64 runner to execute its CLI and CGI.
 | Reverb | Committed source and Composer lock from [`fouteox/fadogen-reverb`](https://github.com/fouteox/fadogen-reverb) | WebSocket upgrade, subscription, signed event broadcast, restart |
 | vp | npm platform packages of [vite-plus](https://github.com/voidzero-dev/vite-plus), checked against npm's SHA-512, with the MIT text of the release tag, on Windows x64 too | Self-setup probe, self-setup into a fresh home, version of the installed command |
 | PHP | Pinned stable static-php-cli on Unix; official NTS x64 ZIP on Windows | CLI and FPM/CGI requests, extensions, SQLite persistence, Intl, Sodium, GD, Xdebug |
+| FrankenPHP | static-php-cli's `frankenphp` target on PHP's plan, thread safe, without ext-imap, which SPC refuses there, nor Mercure and Vulcain, under the AGPL, on macOS and Linux, with the license texts of Go and its modules | Release and PHP version, the release Octane reads from `build-info`, the PHP extension probe, a worker keeping its state, the modules of the branch's PHP |
 
 `.github/config/runtimes.json` selects utilities; `.github/config/php.json` selects
 maintained PHP branches, extensions and the exact SPC release with upstream
