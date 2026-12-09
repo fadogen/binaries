@@ -30,6 +30,7 @@ from runtime_packages.php import (
 PHP_SRC = "https://www.php.net/distributions/php-8.5.10.tar.xz"
 XDEBUG = "https://xdebug.org/files/xdebug-3.5.3.tgz"
 PACKAGE = {
+    "service": "php",
     "os": "linux",
     "arch": "x86_64",
     "version": "8.5.10",
@@ -51,6 +52,7 @@ DECLARED = {
     "llvm-compiler-rt": {"source": {"type": "custom", "source-root": "compiler-rt"}},
     "pkg-config": {"source": {"type": "url"}, "binary": {"linux-x86_64": PKG_CONFIG}},
     "zig": {"binary": {"linux-x86_64": {"type": "custom"}}},
+    "go-xcaddy": {"binary": "custom"},
     "openssl": {"source": {"type": "url"}, "binary": {"linux-x86_64": {"type": "hosted"}}},
 }
 
@@ -185,6 +187,12 @@ class PhpInputTests(unittest.TestCase):
                     entry("binary", PKG_CONFIG, platform="linux-x86_64"),
                 ),
                 ("zig", "binary", "linux-x86_64", entry("binary", {"url": "https://ziglang.org/zig.tar.xz"})),
+                (
+                    "go-xcaddy",
+                    "binary",
+                    "linux-x86_64",
+                    entry("binary", {"url": "https://go.dev/dl/go1.26.4.linux-amd64.tar.gz"}),
+                ),
             ],
             DECLARED,
         )

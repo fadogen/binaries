@@ -14,6 +14,7 @@ from native_packages.storage import Store
 from runtime_packages.build import build
 from runtime_packages.catalogues import catalogue_name, previous_record, selected_packages
 from runtime_packages.php import (
+    COMPILED,
     build_native,
     build_windows,
     php_plan,
@@ -158,6 +159,11 @@ def main():
         if report["unmirrored"]:
             # Everything else is published: the packages listed keep their records.
             raise RuntimeError(f"Sources not mirrored: {', '.join(sorted(report['unmirrored']))}")
+        if report["mismatched"]:
+            # Everything else is published: these FrankenPHP packages keep their records.
+            raise RuntimeError(
+                "FrankenPHP loads other modules than PHP: " + ", ".join(sorted(report["mismatched"]))
+            )
         return
     matches = [row for row in packages if row["id"] == args.id]
     if len(matches) != 1:
@@ -176,7 +182,7 @@ def main():
             output("should-build", "true")
         return
     if args.command == "build":
-        if package["service"] == "php":
+        if package["service"] in COMPILED:
             if package["engine"] == "spc":
                 prepared = read_json(inputs)
                 expected = resolved_package(package, prepared["sources"], prepared.get("withheld"))
@@ -199,7 +205,7 @@ def main():
         write_json(path, result)
     else:
         result = read_json(path)
-        if package["service"] == "php":
+        if package["service"] in COMPILED:
             package = validate_php_receipt(package, result, verified=args.command != "verify")
         if args.command == "verify":
             result = verify(package, result, directory)

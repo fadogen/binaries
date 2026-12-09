@@ -75,6 +75,13 @@
       "sqlsrv": "5.13.3"
     }
   },
+  "frankenphp": {
+    "minimum": "1.13.2",
+    "packages": [
+      "brotli",
+      "watcher"
+    ]
+  },
   "spc": {
     "version": "3.0.0",
     "assets": {
@@ -109,6 +116,7 @@
     "brotli": "brotli",
     "bzip2": "bzip2",
     "curl": "curl",
+    "frankenphp": "frankenphp",
     "freetype": "freetype",
     "gmp": "gmp",
     "icu": "icu4c@79",

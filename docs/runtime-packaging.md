@@ -126,6 +126,32 @@ concurrency group, described with the
   build hands over, as a workflow artifact, the files the bucket lacks, and the
   publication checks them against the receipt before uploading. A record published
   without its sources is built again, since only a build gathers them.
+- FrankenPHP is built beside each compiled PHP, one package per branch and Unix
+  target, for the Octane server Fadogen runs in its Native mode. It takes its
+  PHP's plan, the same version, extensions, Xdebug and sources, and builds SPC's
+  `frankenphp` target with the packages `frankenphp` in `php.json` names, brotli
+  and watcher. SPC builds it only on a thread-safe PHP, so it is a second
+  compilation, in its own job, and its catalogue is
+  `metadata-frankenphp-<os>-<arch>.json`, keyed by branch like PHP's. SPC resolves
+  FrankenPHP's release like any other source. Preparation refuses one older than
+  `minimum` in `php.json`, 1.13.2, the floor of Octane 2, and the record names the
+  release under `frankenphp`. Its Homebrew mapping reports a newer release through
+  the stale-dependency issues, since a FrankenPHP release alone changes nothing the
+  plan fingerprints. Go is a build tool, which SPC downloads from go.dev as its
+  `go-xcaddy` tool, but the binary links Go's runtime and every module Caddy and
+  FrankenPHP need. The package therefore ships, under `license/go/`, Go's license
+  and the license texts of each module `go version -m` reads from the binary,
+  copied from the module cache the build filled. A module without a license text,
+  or under a GNU license, fails the build. Qualification checks the release and
+  the PHP version FrankenPHP reports, its thread safety, the extension probe through
+  `frankenphp php-cli`, under QEMU on Linux too, and a worker that counts its
+  requests and must answer 1, then 2. Before PHP 8.6, `php-cli` takes a script and
+  no option, so its settings come from a `php.ini` that `PHPRC` names. Each receipt
+  records the modules its PHP loaded, PHP's too. Publication holds back a
+  FrankenPHP whose modules differ from those of its PHP, built in the same run or
+  else published, and keeps its previous record. A PHP that leaves its published
+  FrankenPHP behind is published. Both cases fail the publication job, which names
+  them. Windows has no FrankenPHP package: Fadogen's native PHP there is NTS.
 - Windows PHP keeps the official NTS x64 ZIP. The manifest determines its compiler
   ABI; Xdebug and Redis versions and bytes are included in the fingerprint. Their
   publishers build the DLLs of a new PHP branch after its release, so a DLL may be
@@ -150,7 +176,8 @@ bytes to the immutable source plan. macOS native tests deny Homebrew and install
 Fadogen runtimes; Linux checks dynamic bindings and hides Linuxbrew on its disposable
 runner. Linux archives are then qualified again in `fedora:latest`; each host writes
 its evidence to its own directory. PHP checks
-its full selected extension set, the loading of each PECL extension it carries, CLI and FPM/CGI requests, SQLite persistence, Intl, Sodium and GD. Windows runner execution does
+its full selected extension set, the loading of each PECL extension it carries, CLI and FPM/CGI requests, SQLite persistence, Intl, Sodium and GD. FrankenPHP checks the same set through
+its embedded PHP, and a worker that keeps its state across requests. Windows runner execution does
 not establish independence from the Microsoft runtime already on that image.
 
 Reverb's source update must be merged before its new publication can pass the

@@ -124,7 +124,12 @@ def php_config(incompatible):
 
 
 INCOMPATIBLE = {"igbinary": "3.2.17RC1", "redis": "6.3.0"}
-PACKAGE = {"extensions": ["curl", "igbinary", "redis"], "incompatible": INCOMPATIBLE, "components": []}
+PACKAGE = {
+    "service": "php",
+    "extensions": ["curl", "igbinary", "redis"],
+    "incompatible": INCOMPATIBLE,
+    "components": [],
+}
 SOURCES = [{"name": "curl", "kind": "source", "version": "8.17.0", "sha256": "d" * 64}]
 
 
@@ -197,7 +202,9 @@ class WithheldExtensionTests(unittest.TestCase):
 
 class SharedExtensionTests(unittest.TestCase):
     def test_a_build_without_shared_extensions_requests_none(self):
-        arguments = build_arguments("/test/spc", {"extensions": ["curl"], "shared_extensions": []})
+        arguments = build_arguments(
+            "/test/spc", {"service": "php", "extensions": ["curl"], "shared_extensions": []}
+        )
         self.assertFalse(any(argument.startswith("--build-shared") for argument in arguments))
 
 

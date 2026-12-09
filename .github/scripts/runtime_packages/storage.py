@@ -8,7 +8,7 @@ from native_packages.common import file_digest, read_json, write_json
 from native_packages.copyleft import mirror, source_key, source_keys
 from native_packages.planning import identity
 
-from .catalogues import catalogue_name, merge_catalogues, previous_record
+from .catalogues import catalogue_name, matching_modules, merge_catalogues, previous_record
 from .php import validate_php_receipt
 
 
@@ -80,7 +80,8 @@ def reconcile(store, packages, receipts, *, tools, staged=None):
     """Mirror sources, switch catalogues, read them back, then delete what nothing references.
 
     The utility plan names its sources. Compiled PHP packages bring theirs from
-    the build, staged as files under `staged`.
+    the build, staged as files under `staged`. A FrankenPHP build that loads
+    other modules than its PHP keeps the published record and is reported.
     """
     if not packages or not tools or {package["service"] for package in packages} != set(tools):
         raise ValueError("Cleanup requires a complete, nonempty runtime plan")
@@ -98,6 +99,7 @@ def reconcile(store, packages, receipts, *, tools, staged=None):
         directory = Path(temporary)
         store.fetch_catalogues(names, directory)
         before = {name: read_json(directory / name) for name in names}
+        receipts, mismatched = matching_modules(before, receipts)
         keys = store.list_keys()
         if sources:
             after, unmirrored = mirror(
@@ -135,4 +137,5 @@ def reconcile(store, packages, receipts, *, tools, staged=None):
         "deleted_archives": len(obsolete),
         "deleted_sources": len(removed),
         "unmirrored": unmirrored,
+        "mismatched": mismatched,
     }
