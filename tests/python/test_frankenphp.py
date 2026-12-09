@@ -33,8 +33,10 @@ from runtime_packages.storage import reconcile
 from test_runtime_catalogues import CORRESPONDING, receipt
 from test_storage import MemoryStore
 
-FRANKENPHP = {"minimum": "1.13.2", "packages": ["brotli", "watcher"]}
+FRANKENPHP = {"minimum": "1.13.2", "packages": ["brotli", "watcher"], "without": ["imap"]}
 MODULES = ["core", "curl", "date", "standard", "xdebug"]
+# PHP loads imap, which SPC refuses in FrankenPHP's thread safe build.
+PHP_MODULES = ["core", "curl", "date", "imap", "standard", "xdebug"]
 
 
 def php_package(*, major="8.5", version="8.5.10", os_name="linux", arch="x86_64"):
@@ -47,7 +49,7 @@ def php_package(*, major="8.5", version="8.5.10", os_name="linux", arch="x86_64"
         "arch": arch,
         "packager": "a" * 64,
         "releaseDate": "27 Aug 2026",
-        "extensions": ["curl"],
+        "extensions": ["curl", "imap"],
         "shared_extensions": ["xdebug"],
         "incompatible": {},
         "xdebug": "3.5.1",
@@ -77,8 +79,10 @@ def sources(frankenphp_version="v1.14.1"):
     ]
 
 
-def built(package, modules=MODULES):
+def built(package, modules=None):
     """The verified receipt of a compiled package, with the modules its qualification loaded."""
+    if modules is None:
+        modules = PHP_MODULES if package["service"] == "php" else MODULES
     return receipt(resolved_package(package, sources(), {})) | {
         "corresponding_sources": CORRESPONDING,
         "modules": list(modules),
@@ -92,26 +96,36 @@ class FrankenPHPPlanTests(unittest.TestCase):
         self.assertEqual(package["service"], "frankenphp")
         self.assertEqual(package["id"], "frankenphp-8.5-linux-x86_64")
         self.assertEqual(
-            {key: package[key] for key in ["major", "version", "os", "arch", "extensions", "xdebug"]},
-            {key: php[key] for key in ["major", "version", "os", "arch", "extensions", "xdebug"]},
+            {key: package[key] for key in ["major", "version", "os", "arch", "shared_extensions", "xdebug"]},
+            {key: php[key] for key in ["major", "version", "os", "arch", "shared_extensions", "xdebug"]},
         )
         self.assertEqual(package["frankenphp_minimum"], "1.13.2")
         self.assertEqual(package["packages"], ["brotli", "watcher"])
+        # SPC refuses ext-imap in a thread safe build: FrankenPHP leaves it out.
+        self.assertEqual((package["extensions"], package["without"]), (["curl"], ["imap"]))
+        self.assertEqual(php["extensions"], ["curl", "imap"])
         self.assertNotEqual(package["deps"], php["deps"])
         self.assertNotEqual(package["filename"], php["filename"])
         recipe = next(row for row in package["components"] if row["name"] == "recipe")
         self.assertNotEqual(recipe["sha256"], "c" * 64)
         # The PHP package keeps its own recipe.
         self.assertEqual(php["components"][1]["sha256"], "c" * 64)
-        changed = planned(frankenphp_package(php, FRANKENPHP | {"packages": ["brotli"]}))
-        self.assertNotEqual(changed["deps"], package["deps"])
+        for change in [{"packages": ["brotli"]}, {"without": []}]:
+            with self.subTest(change=change):
+                changed = planned(frankenphp_package(php, FRANKENPHP | change))
+                self.assertNotEqual(changed["deps"], package["deps"])
 
     def test_an_invalid_frankenphp_build_fails_the_plan(self):
         for config in [
             {},
             {"minimum": "latest", "packages": []},
-            {"minimum": "1.13.2"},
-            {"minimum": "1.13.2", "packages": [""]},
+            {"minimum": "1.13.2", "without": []},
+            {"minimum": "1.13.2", "packages": [""], "without": []},
+            {"minimum": "1.13.2", "packages": []},
+            {"minimum": "1.13.2", "packages": [], "without": "imap"},
+            # An extension PHP does not build, or one named twice, is a stale entry.
+            {"minimum": "1.13.2", "packages": [], "without": ["swoole"]},
+            {"minimum": "1.13.2", "packages": [], "without": ["imap", "imap"]},
         ]:
             with self.subTest(config=config), self.assertRaisesRegex(ValueError, "FrankenPHP"):
                 frankenphp_package(php_package(), config)
@@ -134,13 +148,15 @@ class FrankenPHPPlanTests(unittest.TestCase):
             self.assertNotIn(argument, arguments)
         self.assertIn("--build-shared=xdebug", arguments)
         self.assertIn("--no-download", arguments)
+        self.assertNotIn("imap", arguments[2].split(","))
         licenses = license_arguments("/test/spc", package)
         self.assertIn(
             "--for-packages=frankenphp,brotli,watcher,ext-curl,ext-xdebug,llvm-compiler-rt", licenses
         )
         php = php_package()
         self.assertIn(
-            "--for-packages=php-cli,php-fpm,ext-curl,ext-xdebug", download_arguments("/test/spc", php)
+            "--for-packages=php-cli,php-fpm,ext-curl,ext-imap,ext-xdebug",
+            download_arguments("/test/spc", php),
         )
 
     def test_the_release_spc_locked_is_recorded_and_held_to_the_floor(self):
@@ -293,39 +309,44 @@ class FrankenPHPCatalogueTests(unittest.TestCase):
         self.assertEqual(record["frankenphp"], "1.14.1")
         self.assertEqual(record["modules"], MODULES)
         self.assertEqual(record["xdebug"], "3.5.1")
-        self.assertEqual(result["metadata-php-linux-x86_64.json"]["8.5"]["modules"], MODULES)
+        self.assertEqual(result["metadata-php-linux-x86_64.json"]["8.5"]["modules"], PHP_MODULES)
         self.assertNotIn("frankenphp", result["metadata-php-linux-x86_64.json"]["8.5"])
 
     def test_frankenphp_is_published_only_with_the_modules_of_its_php(self):
         php, franken = self.plan()
-        other = built(franken, [*MODULES, "pdo"])
-        accepted, mismatched = matching_modules({}, [built(php), built(franken)])
+        plan = [php, franken]
+        accepted, mismatched = matching_modules({}, [built(php), built(franken)], plan)
         self.assertEqual((len(accepted), mismatched), (2, []))
-        accepted, mismatched = matching_modules({}, [built(php), other])
-        self.assertEqual(accepted, [built(php)])
-        self.assertEqual(mismatched, ["frankenphp-8.5-linux-x86_64"])
+        # Only the extensions the plan leaves out may be missing from FrankenPHP.
+        for modules in [[*MODULES, "pdo"], PHP_MODULES, ["core", "curl", "date", "standard"]]:
+            with self.subTest(modules=modules):
+                accepted, mismatched = matching_modules({}, [built(php), built(franken, modules)], plan)
+                self.assertEqual(accepted, [built(php)])
+                self.assertEqual(mismatched, ["frankenphp-8.5-linux-x86_64"])
 
     def test_without_a_php_build_the_published_php_is_the_reference(self):
         php, franken = self.plan()
-        published = {catalogue_name(php): {"8.5": {"latest": "8.5.10", "modules": MODULES}}}
-        self.assertEqual(matching_modules(published, [built(franken)]), ([built(franken)], []))
+        plan = [php, franken]
+        published = {catalogue_name(php): {"8.5": {"latest": "8.5.10", "modules": PHP_MODULES}}}
+        self.assertEqual(matching_modules(published, [built(franken)], plan), ([built(franken)], []))
         unknown = {catalogue_name(php): {"8.5": {"latest": "8.5.10"}}}
         for catalogues in [{}, unknown]:
             with self.subTest(catalogues=catalogues):
-                self.assertEqual(matching_modules(catalogues, [built(franken)]), ([], [franken["id"]]))
+                self.assertEqual(matching_modules(catalogues, [built(franken)], plan), ([], [franken["id"]]))
 
     def test_a_php_that_leaves_its_published_frankenphp_behind_is_published_and_reported(self):
         php, franken = self.plan()
+        plan = [php, franken]
         published = {catalogue_name(franken): {"8.5": {"latest": "8.5.9", "modules": MODULES}}}
-        changed = built(php, [*MODULES, "pdo"])
-        self.assertEqual(matching_modules(published, [changed]), ([changed], [franken["id"]]))
-        self.assertEqual(matching_modules(published, [built(php)]), ([built(php)], []))
+        changed = built(php, [*PHP_MODULES, "pdo"])
+        self.assertEqual(matching_modules(published, [changed], plan), ([changed], [franken["id"]]))
+        self.assertEqual(matching_modules(published, [built(php)], plan), ([built(php)], []))
 
     def test_publication_keeps_a_mismatched_frankenphp_record_and_reports_it(self):
         php, franken = self.plan()
         old = "frankenphp-8.5.9-" + "f" * 64 + "-linux-x86_64.tar.gz"
         previous = {"8.5": {"latest": "8.5.9", "filename": old, "modules": MODULES}}
-        fresh_php, fresh_franken = built(php, [*MODULES, "pdo"]), built(franken, MODULES)
+        fresh_php, fresh_franken = built(php, [*PHP_MODULES, "pdo"]), built(franken, MODULES)
         store = MemoryStore(
             {
                 catalogue_name(franken): json.dumps(previous),
@@ -419,7 +440,8 @@ class FrankenPHPQualificationTests(unittest.TestCase):
     def test_php_options_reach_frankenphp_through_its_own_php_ini(self):
         with tempfile.TemporaryDirectory() as temporary:
             harness = self.harness(Path(temporary))
-            environment, loaded = frankenphp_environment(harness, php_package())
+            package = frankenphp_package(php_package(), FRANKENPHP)
+            environment, loaded = frankenphp_environment(harness, package)
             ini = (Path(environment["PHPRC"]) / "php.ini").read_text().splitlines()
             self.assertEqual(
                 ini,

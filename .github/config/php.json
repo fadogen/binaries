@@ -80,6 +80,9 @@
     "packages": [
       "brotli",
       "watcher"
+    ],
+    "without": [
+      "imap"
     ]
   },
   "spc": {

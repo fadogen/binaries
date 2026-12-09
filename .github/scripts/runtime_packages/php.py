@@ -343,16 +343,24 @@ def planned(package):
 def frankenphp_package(php, frankenphp):
     """The FrankenPHP of a branch and Unix target, from the recipe of its PHP package.
 
-    `frankenphp` names the oldest FrankenPHP release the build accepts and the
-    packages it builds in, whose absence FrankenPHP would only note with a tag.
+    `frankenphp` names the oldest FrankenPHP release the build accepts, the
+    packages it builds in, whose absence FrankenPHP would only note with a tag,
+    and the extensions of PHP it leaves out because SPC refuses them in a
+    thread safe build.
     """
     if (
         not isinstance(frankenphp.get("minimum"), str)
         or version_key(frankenphp["minimum"]) is None
-        or not isinstance(frankenphp.get("packages"), list)
-        or not all(isinstance(name, str) and name for name in frankenphp["packages"])
+        or not all(
+            isinstance(frankenphp.get(key), list)
+            and all(isinstance(name, str) and name for name in frankenphp[key])
+            for key in ["packages", "without"]
+        )
     ):
         raise ValueError("php.json describes no valid FrankenPHP build")
+    without = frankenphp["without"]
+    if len(set(without)) != len(without) or not set(without) <= set(php["extensions"]):
+        raise ValueError("FrankenPHP leaves out an extension its PHP does not build, or one twice")
     package = {key: value for key, value in php.items() if key not in ["deps", "id", "filename"]}
     components = []
     for component in php["components"]:
@@ -366,6 +374,8 @@ def frankenphp_package(php, frankenphp):
         "service": "frankenphp",
         "frankenphp_minimum": frankenphp["minimum"],
         "packages": list(frankenphp["packages"]),
+        "extensions": [name for name in php["extensions"] if name not in without],
+        "without": list(without),
         "components": components,
     }
 

@@ -131,7 +131,9 @@ concurrency group, described with the
   PHP's plan, the same version, extensions, Xdebug and sources, and builds SPC's
   `frankenphp` target with the packages `frankenphp` in `php.json` names, brotli
   and watcher. SPC builds it only on a thread-safe PHP, so it is a second
-  compilation, in its own job, and its catalogue is
+  compilation, in its own job. SPC refuses ext-imap in a thread-safe build, so
+  `without` in `php.json` leaves it out of FrankenPHP, and only an extension the
+  PHP builds may be named there. Its catalogue is
   `metadata-frankenphp-<os>-<arch>.json`, keyed by branch like PHP's. SPC resolves
   FrankenPHP's release like any other source. Preparation refuses one older than
   `minimum` in `php.json`, 1.13.2, the floor of Octane 2, and the record names the
@@ -149,8 +151,8 @@ concurrency group, described with the
   requests and must answer 1, then 2. Before PHP 8.6, `php-cli` takes a script and
   no option, so its settings come from a `php.ini` that `PHPRC` names. Each receipt
   records the modules its PHP loaded, PHP's too. Publication holds back a
-  FrankenPHP whose modules differ from those of its PHP, built in the same run or
-  else published, and keeps its previous record. A PHP that leaves its published
+  FrankenPHP whose modules differ from those of its PHP less `without`, built in
+  the same run or else published, and keeps its previous record. A PHP that leaves its published
   FrankenPHP behind is published. Both cases fail the publication job, which names
   them. Windows has no FrankenPHP package: Fadogen's native PHP there is NTS.
 - Windows PHP keeps the official NTS x64 ZIP. The manifest determines its compiler
@@ -177,7 +179,7 @@ bytes to the immutable source plan. macOS native tests deny Homebrew and install
 Fadogen runtimes; Linux checks dynamic bindings and hides Linuxbrew on its disposable
 runner. Linux archives are then qualified again in `fedora:latest`; each host writes
 its evidence to its own directory. PHP checks
-its full selected extension set, the loading of each PECL extension it carries, CLI and FPM/CGI requests, SQLite persistence, Intl, Sodium and GD. FrankenPHP checks the same set through
+its full selected extension set, the loading of each PECL extension it carries, CLI and FPM/CGI requests, SQLite persistence, Intl, Sodium and GD. FrankenPHP checks the same set, less the extensions `without` names, through
 its embedded PHP, and a worker that keeps its state across requests. Windows runner execution does
 not establish independence from the Microsoft runtime already on that image.
 

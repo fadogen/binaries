@@ -49,14 +49,14 @@ def selected_packages(packages, catalogues, *, force=False):
     return selected
 
 
-def matching_modules(catalogues, receipts):
+def matching_modules(catalogues, receipts, packages):
     """Hold back each FrankenPHP receipt whose PHP loads other modules than PHP.
 
-    A branch's FrankenPHP must load the modules of its PHP on the same target:
-    the PHP built in this run, or else the one published. Returns the receipts
-    to publish and the identities of the FrankenPHP packages that differ,
-    including a published one that a new PHP leaves behind, which keeps its
-    record and is only reported.
+    A branch's FrankenPHP must load the modules of its PHP on the same target,
+    less the extensions its plan leaves out: the PHP built in this run, or else
+    the one published. Returns the receipts to publish and the identities of
+    the FrankenPHP packages that differ, including a published one that a new
+    PHP leaves behind, which keeps its record and is only reported.
     """
 
     def branch(row):
@@ -65,18 +65,27 @@ def matching_modules(catalogues, receipts):
     def published(row, service):
         return previous_record(row | {"service": service}, catalogues).get("modules")
 
+    without = {branch(row): set(row["without"]) for row in packages if row["service"] == "frankenphp"}
+
+    def frankenphp_modules(row, modules):
+        """The modules a branch's FrankenPHP must load beside a PHP that loads `modules`."""
+        if modules is None:
+            return None
+        return [name for name in modules if name not in without.get(branch(row), set())]
+
     php = {branch(row): row.get("modules") for row in receipts if row["service"] == "php"}
     built = {branch(row) for row in receipts if row["service"] == "frankenphp"}
     accepted, mismatched = [], set()
     for receipt in receipts:
         if receipt["service"] == "frankenphp":
-            expected = php[branch(receipt)] if branch(receipt) in php else published(receipt, "php")
+            reference = php[branch(receipt)] if branch(receipt) in php else published(receipt, "php")
+            expected = frankenphp_modules(receipt, reference)
             if expected is None or receipt.get("modules") != expected:
                 mismatched.add(identity(receipt))
                 continue
         elif receipt["service"] == "php" and branch(receipt) not in built:
             current = published(receipt, "frankenphp")
-            if current is not None and current != receipt.get("modules"):
+            if current is not None and current != frankenphp_modules(receipt, receipt.get("modules")):
                 mismatched.add(identity(receipt | {"service": "frankenphp"}))
         accepted.append(receipt)
     return accepted, sorted(mismatched)
@@ -110,7 +119,7 @@ def merge_catalogues(catalogues, receipts, packages):
                 if extension in package:
                     record[extension] = package[extension]
             # The modules the qualification loaded: those of a branch's FrankenPHP
-            # must equal those of its PHP.
+            # must equal those of its PHP, less the extensions it leaves out.
             if "modules" in receipt:
                 record["modules"] = receipt["modules"]
         if package["service"] == "frankenphp":

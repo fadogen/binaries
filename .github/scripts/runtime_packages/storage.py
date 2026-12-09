@@ -99,7 +99,7 @@ def reconcile(store, packages, receipts, *, tools, staged=None):
         directory = Path(temporary)
         store.fetch_catalogues(names, directory)
         before = {name: read_json(directory / name) for name in names}
-        receipts, mismatched = matching_modules(before, receipts)
+        receipts, mismatched = matching_modules(before, receipts, packages)
         keys = store.list_keys()
         if sources:
             after, unmirrored = mirror(
