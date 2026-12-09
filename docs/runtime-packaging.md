@@ -39,6 +39,23 @@ concurrency group, described with the
   published for Windows x64, from `windows_targets`. Qualification runs the
   installers' hand-over, the binary setting itself up in a fresh home, then the
   version of the command it installed.
+- vp and Garage are Rust binaries, and the MIT, Apache and BSD licenses of the
+  crates they link ask for their notices to travel with every copy. Neither binary
+  embeds `cargo auditable` data, so the build reads the crate set from the source
+  tree the binary is built from: the vite-plus release tag, and the source archive
+  of the Garage formula under the checksum Homebrew declares, both hashed at plan
+  time. cargo-about resolves it for the package of the binary, its default
+  features and the target triple of the archive, normal dependencies only, since
+  build and dev dependencies are never linked. Every crate it reports must be one
+  that Cargo.lock pins with the same version and source, or the build fails. The
+  vite-plus workspace also lists its Node binding, which needs Rolldown and
+  oxc-node trees its release checks out separately and the command never links:
+  the members are narrowed to `crates/*` before resolution, under the nightly the
+  tag pins, which the `bindeps` of its vite-task dependency need. The licenses
+  accepted are those of `crate-notices.toml`; Garage adds its own AGPL in
+  `runtimes.json`. A crate outside them fails the build. The archive carries the
+  result as `THIRD_PARTY.md` beside the license of the tool, and qualification
+  checks it lists crates.
 - Reverb retains its Laravel application, dependency lock and tests in
   `fouteox/fadogen-reverb`. Binaries installs the exact committed lock and audits
   production dependencies before assembling the package. It never publishes a

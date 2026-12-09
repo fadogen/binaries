@@ -194,6 +194,8 @@ class SourceCache:
                     retained.update([f"{digest(source['url'])}.json", f"{source['sha256']}.tar.gz"])
             for source in package.get("corresponding_sources", []):
                 retained.update([f"{digest(source['upstream'])}.json", f"{source['sha256']}.tar.gz"])
+            if crates := package.get("crates"):
+                retained.update([f"{digest(crates['url'])}.json", f"{crates['sha256']}.tar.gz"])
         for path in self.directory.iterdir():
             if re.fullmatch(r"[a-f0-9]{64}\.(?:json|tar\.gz)", path.name) and path.name not in retained:
                 path.unlink()

@@ -1,5 +1,6 @@
 """Plan lightweight application runtimes without starting native builders."""
 
+import re
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -9,6 +10,7 @@ from native_packages.copyleft import HomebrewSources, copyleft, source
 from native_packages.homebrew import FormulaAPI, version_key
 from native_packages.planning import archive_name, fingerprint, identity
 
+from .crates import CONFIG as CRATE_NOTICES
 from .sources import (
     SourceCache,
     composer_release,
@@ -26,7 +28,10 @@ def packager_digest():
     return digest(
         {
             "native": native_packager_digest(),
-            "runtime": {name: file_digest(Path(__file__).parent / name) for name in ["build.py"]},
+            "runtime": {
+                name: file_digest(Path(__file__).parent / name) for name in ["build.py", "crates.py"]
+            },
+            "crate-notices": file_digest(CRATE_NOTICES),
         }
     )
 
@@ -57,6 +62,23 @@ def vp_components(target, version, cache):
     ]
 
 
+def crate_source(tool, settings, cache, *, version=None, formula=None):
+    """The source tree a Rust runtime is built from, which its crate notices are read from.
+
+    vp's npm binary is the release build of the vite-plus tag. A Garage bottle is built
+    by Homebrew from the formula's own source archive, under the checksum it declares.
+    """
+    if tool == "vp":
+        url = f"https://github.com/voidzero-dev/vite-plus/archive/refs/tags/v{version}.tar.gz"
+        return {**settings, **cache.source(url)}
+    if tool == "garage":
+        stable = formula["urls"]["stable"]
+        if not re.fullmatch(r"[a-f0-9]{64}", stable.get("checksum") or ""):
+            raise ValueError("The Garage formula declares no SHA-256 for its source")
+        return {**settings, **cache.source(stable["url"], expected=stable["checksum"])}
+    raise ValueError(f"No crate source configured for {tool}")
+
+
 def declared_sources(tool, license, cache, *, tag=None):
     """The source a tool outside Homebrew must mirror under the license it declares.
 
@@ -84,6 +106,7 @@ def plan(config, cache, *, tools=None):
             raise ValueError(f"No license declared for {tool} in the runtime configuration")
     packages, declared = [], {}
     for tool in tools:
+        crates = None
         universal = tool in {"composer", "reverb"}
         targets = [{"os": "any", "arch": "any", "runner": "ubuntu-24.04"}] if universal else config["targets"]
         if tool == "sshpass":
@@ -92,6 +115,15 @@ def plan(config, cache, *, tools=None):
             # vp also runs on Windows, which no other tool of this catalogue serves.
             targets = [*targets, *config["windows_targets"]]
             vp_version = vp_release(get_json("https://registry.npmjs.org/vite-plus/latest"), licenses[tool])
+        # One source tree serves every target of a Rust runtime.
+        if tool in config.get("crates", {}):
+            crates = crate_source(
+                tool,
+                config["crates"][tool],
+                cache,
+                version=vp_version if tool == "vp" else None,
+                formula=api.get(tool) if tool == "garage" else None,
+            )
         for target in targets:
             package = {"service": tool, **target, "packager": packager_digest()}
             if tool in {"garage", "sshpass"}:
@@ -159,6 +191,9 @@ def plan(config, cache, *, tools=None):
             version_key(package["version"])
             package["major"] = package["version"].split(".")[0]
             package["deps"] = fingerprint(package)
+            if crates is not None:
+                package["crates"] = crates
+                package["deps"] = digest({"base": package["deps"], "crates": crates})
             package["id"] = identity(package)
             package["filename"] = archive_name(package, package["deps"])
             packages.append(package)

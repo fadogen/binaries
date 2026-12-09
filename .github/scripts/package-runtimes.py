@@ -125,6 +125,7 @@ def main():
                 {
                     "include": [
                         {key: row[key] for key in ["id", "service", "os", "arch", "runner", "engine"]}
+                        | {"crates": "crates" in row}
                         for row in selected
                     ]
                 }

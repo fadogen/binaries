@@ -17,6 +17,7 @@ from native_packages.layout import relative_link
 from native_packages.planning import archive_name
 from native_packages.relocate import relocate_elf, relocate_macho, sign_macho
 
+from .crates import NOTICE, generate
 from .planning import packager_digest
 
 
@@ -50,6 +51,16 @@ def assemble_vp(package, root, cache):
     shutil.copyfile(Downloader(cache).fetch(notice["url"], notice["sha256"]), root / "LICENSE")
 
 
+def crate_notice(package, root, cache):
+    """Writes the notice of the crates a Rust runtime links next to its own license."""
+    crates = package.get("crates")
+    if crates is None:
+        return
+    source = Downloader(cache).fetch(crates["url"], crates["sha256"])
+    title = f"{package['service']} {package['version']}"
+    generate(source, crates, package["os"], package["arch"], title, root / NOTICE)
+
+
 def assemble_runtime(package, root, cache, *, signing_identity="-", keychain=None):
     if package["packager"] != packager_digest():
         raise ValueError("Runtime packager changed after planning")
@@ -62,10 +73,12 @@ def assemble_runtime(package, root, cache, *, signing_identity="-", keychain=Non
             keychain=keychain,
         )
         relative_link(root / package["service"], root / "bin" / package["service"])
+        crate_notice(package, root, cache)
         return
     root.mkdir()
     if package["engine"] == "npm":
         assemble_vp(package, root, cache)
+        crate_notice(package, root, cache)
         if package["os"] == "darwin":
             relocate_macho(root, {})
             sign_macho(root, signing_identity, keychain)

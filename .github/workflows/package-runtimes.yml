@@ -154,6 +154,15 @@ jobs:
           PACKAGE_ID: ${{ matrix.id }}
           GH_TOKEN: ${{ github.token }}
         run: uv run --locked --no-dev python .github/scripts/package-runtimes.py prepare --id "$PACKAGE_ID"
+      # A Rust runtime carries the notice of the crates it links, which cargo-about
+      # reads from the source tree the binary is built from. A prebuilt, checksummed
+      # cargo-about rather than `cargo install`, which would compile it on every run.
+      - name: Install cargo-about
+        if: steps.prepare.outputs.should-build == 'true' && matrix.crates
+        timeout-minutes: 5
+        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        with:
+          tool: cargo-about@0.9.3
       - uses: ./.github/actions/signing-keychain
         if: steps.prepare.outputs.should-build == 'true' && matrix.os == 'darwin' && needs.plan.outputs.publish == 'true'
         with:

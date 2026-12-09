@@ -1,0 +1,41 @@
+# cargo-about configuration for THIRD_PARTY.md, the notice of every crate linked
+# into a Rust runtime: vp and Garage. runtime_packages/crates.py runs cargo-about
+# with it on the source tree each binary is built from, once per target triple.
+#
+# The accepted list is the one of the application's src-tauri/about.toml, with
+# MIT-0. A crate whose license expression cannot be satisfied from it fails the
+# build, so a new license family enters only through a change to this list. A
+# tool adds its own license under `crates.<tool>.licenses` in runtimes.json: Garage
+# adds the AGPL, which its own crates declare under the deprecated `AGPL-3.0` and
+# kuska-handshake below under `AGPL-3.0-only`. For a crate offered under several
+# licenses, the first accepted one in this order is the one reproduced.
+accepted = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+  "MPL-2.0",
+  "CC0-1.0",
+  "BSL-1.0",
+  "Unlicense",
+  "CDLA-Permissive-2.0",
+  "bzip2-1.0.6",
+]
+
+# What build scripts and tests depend on is never linked into a binary.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# kuska-handshake declares only a license-file: the AGPLv3 with an additional
+# permission for the Apple App Store, which no SPDX expression names.
+[kuska-handshake.clarify]
+license = "AGPL-3.0-only"
+
+[[kuska-handshake.clarify.files]]
+path = "LICENSE"
+license = "AGPL-3.0-only"
+checksum = "77a570080731cc239a3f12f9ae287d5ee80335f8379c9f7b0dcd857d88eb8179"
