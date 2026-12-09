@@ -19,7 +19,7 @@ from runtime_packages.php import (
     license_arguments,
 )
 
-PACKAGE = {"os": "linux", "extensions": ["imap", "curl"], "shared_extensions": ["xdebug"]}
+PACKAGE = {"service": "php", "os": "linux", "extensions": ["imap", "curl"], "shared_extensions": ["xdebug"]}
 
 
 class PhpBuildTests(unittest.TestCase):

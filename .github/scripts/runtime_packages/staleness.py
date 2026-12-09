@@ -14,6 +14,9 @@ from .php import version_key
 LABEL = "stale-dependency"
 # A download SPC locks without a version still names its release in its file.
 FILE_VERSION = re.compile(r"[^/]*?[-_]v?([0-9]+(?:\.[0-9]+)+)\.(?:tar\.[a-z0-9]+|tgz|zip)")
+# The catalogues of compiled packages, and how a report names their builds.
+CATALOGUE = re.compile(r"metadata-(php|frankenphp)-([a-z]+-[a-z0-9_]+)\.json")
+NAMES = {"php": "PHP", "frankenphp": "FrankenPHP"}
 
 
 def tracker(repository):
@@ -34,16 +37,19 @@ def published_version(entry):
 
 
 def published_versions(catalogues):
-    """The oldest version of each artifact a published PHP package lists, and where it ships."""
+    """The oldest version of each artifact a published compiled package lists, and where it ships."""
     found = {}
     for name, catalogue in sorted(catalogues.items()):
-        target = name.removeprefix("metadata-php-").removesuffix(".json")
+        match = CATALOGUE.fullmatch(name)
+        if match is None:
+            raise ValueError(f"Not a catalogue of compiled packages: {name}")
+        service, target = match.groups()
         for major, record in sorted(catalogue.items()):
             for entry in record.get("sources", []) if isinstance(record, dict) else []:
                 version = published_version(entry)
                 if version is None or version_key(version) is None:
                     continue
-                place = f"PHP {major} {target}"
+                place = f"{NAMES[service]} {major} {target}"
                 current = found.get(entry["name"])
                 if current is None or version_key(version) < version_key(current["version"]):
                     found[entry["name"]] = {"version": version, "targets": [place]}
@@ -105,7 +111,7 @@ def issue_title(row):
 def issue_body(row):
     return "\n\n".join(
         [
-            f"The PHP packages for {', '.join(row['targets'])} are built from {row['artifact']} "
+            f"The packages {', '.join(row['targets'])} are built from {row['artifact']} "
             f"{row['version']}, while Homebrew's `{row['formula']}` ships {row['homebrew']}.",
             "static-php-cli chooses this version: its recipe pins it, or its pattern misses the newer "
             "release. Publication is not blocked, so PHP's own releases keep shipping.",
