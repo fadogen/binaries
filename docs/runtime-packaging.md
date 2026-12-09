@@ -141,8 +141,9 @@ concurrency group, described with the
   `go-xcaddy` tool, but the binary links Go's runtime and every module Caddy and
   FrankenPHP need. The package therefore ships, under `license/go/`, Go's license
   and the license texts of each module `go version -m` reads from the binary,
-  copied from the module cache the build filled. A module without a license text,
-  or under a GNU license, fails the build. Qualification checks the release and
+  copied from the module cache the build filled, and `SOURCES.txt` names where the
+  exact source of each one is downloaded, which the MPL asks of a binary. A module
+  without a license text, or under a GNU license, fails the build. Qualification checks the release and
   the PHP version FrankenPHP reports, its thread safety, the extension probe through
   `frankenphp php-cli`, under QEMU on Linux too, and a worker that counts its
   requests and must answer 1, then 2. Before PHP 8.6, `php-cli` takes a script and

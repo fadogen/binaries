@@ -380,13 +380,10 @@ def spc_packages(package):
 
 def download_arguments(spc, package):
     pinned = [item for item in package["components"] if item["name"] in PINNED_ARTIFACTS]
-    # The Go toolchain FrankenPHP builds with is a tool of its target, which a
-    # build without downloads must find already there.
-    tools = ["go-xcaddy"] if package["service"] == "frankenphp" else []
     return [
         str(spc),
         "download",
-        "--for-packages=" + ",".join(spc_packages(package) + tools),
+        "--for-packages=" + ",".join(spc_packages(package)),
         *(f"--custom-url={PINNED_ARTIFACTS[item['name']]}:{item['url']}" for item in pinned),
         "--without-suggests",
         # A failed source never falls back to a prebuilt library.
@@ -462,6 +459,13 @@ def withheld_extensions(incompatible, releases):
                 flush=True,
             )
     return withheld
+
+
+def go_download_arguments(spc):
+    # The Go toolchain FrankenPHP builds with, which a build without downloads
+    # must find already there. SPC publishes it only as a binary, from go.dev,
+    # so it cannot join the download of sources.
+    return [str(spc), "download", "go-xcaddy", "--binary-only", "--no-alt", "--retry=2"]
 
 
 def toolchain_download_arguments(spc):
@@ -736,6 +740,8 @@ def prepare(package, workspace, cache, published=None):
     withheld = withheld_extensions(incompatible, releases)
     built = [name for name in package["extensions"] if name not in withheld]
     spc_download(download_arguments(spc, package | {"extensions": built}), workspace, authenticated)
+    if package["service"] == "frankenphp":
+        spc_download(go_download_arguments(spc), workspace, anonymous)
     if package["os"] == "linux":
         spc_download(toolchain_download_arguments(spc), workspace, anonymous)
     lock = download_lock(workspace / "downloads")
@@ -1101,10 +1107,21 @@ def build_native(package, workspace, output, cache, *, signing_identity="-", key
     return finish_archive(package, archive) | {"corresponding_sources": sources}
 
 
+def go_escaped(text):
+    """A module path or version with its upper case letters escaped as Go escapes them."""
+    return re.sub(r"[A-Z]", lambda match: "!" + match[0].lower(), text)
+
+
 def go_module_directory(cache, path, version):
-    """Where Go's module cache keeps a module, upper case letters escaped as Go escapes them."""
-    escaped = re.sub(r"[A-Z]", lambda match: "!" + match[0].lower(), path)
-    return cache / f"{escaped}@{version}"
+    """Where Go's module cache keeps a module."""
+    return cache / f"{go_escaped(path)}@{go_escaped(version)}"
+
+
+def go_source(path, version):
+    """Where the exact source of a module, or of Go itself, can be downloaded."""
+    if path == "go":
+        return f"https://go.dev/dl/{version}.src.tar.gz"
+    return f"https://proxy.golang.org/{go_escaped(path)}/@v/{go_escaped(version)}.zip"
 
 
 def go_modules(report):
@@ -1136,7 +1153,8 @@ def go_licenses(workspace, binary, destination):
 
     The modules are read from the binary itself, and their texts from the module
     cache xcaddy filled during the build. A module without a license text, or
-    under a GNU license, is refused.
+    under a GNU license, is refused. `SOURCES.txt` names where the exact source
+    of each one can be downloaded, which the MPL asks of a binary.
     """
     roots = list(Path(workspace).glob("pkgroot/*/go-xcaddy"))
     if len(roots) != 1:
@@ -1173,6 +1191,9 @@ def go_licenses(workspace, binary, destination):
                     f"Go module {path}@{version} is under a GNU license, which FrankenPHP cannot carry"
                 )
             shutil.copyfile(file, target / file.name)
+    (destination / "SOURCES.txt").write_text(
+        "".join(f"{path}@{version} {go_source(path, version)}\n" for path, version, _ in entries)
+    )
     return [f"{path}@{version}" for path, version, _ in entries]
 
 

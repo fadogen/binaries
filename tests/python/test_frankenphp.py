@@ -18,6 +18,7 @@ from runtime_packages.php import (
     download_arguments,
     frankenphp_package,
     frankenphp_release,
+    go_download_arguments,
     go_licenses,
     go_module_directory,
     go_modules,
@@ -119,7 +120,12 @@ class FrankenPHPPlanTests(unittest.TestCase):
         package = frankenphp_package(php_package(), FRANKENPHP)
         self.assertEqual(spc_packages(package), ["frankenphp", "brotli", "watcher", "ext-curl", "ext-xdebug"])
         download = download_arguments("/test/spc", package)
-        self.assertIn("--for-packages=frankenphp,brotli,watcher,ext-curl,ext-xdebug,go-xcaddy", download)
+        self.assertIn("--for-packages=frankenphp,brotli,watcher,ext-curl,ext-xdebug", download)
+        self.assertIn("--source-only", download)
+        self.assertEqual(
+            go_download_arguments("/test/spc"),
+            ["/test/spc", "download", "go-xcaddy", "--binary-only", "--no-alt", "--retry=2"],
+        )
         arguments = build_arguments("/test/spc", package)
         self.assertEqual(arguments[:3], ["/test/spc", "build:php", "curl"])
         for argument in ["--build-frankenphp", "--enable-zts", "--with-packages=brotli,watcher"]:
@@ -234,6 +240,16 @@ class GoLicenseTests(unittest.TestCase):
                 ["LICENSE.md", "NOTICE"],
             )
             self.assertFalse((destination / "golang.org/x/net@v0.50.0/main.go").exists())
+            self.assertEqual(
+                (destination / "SOURCES.txt").read_text().splitlines(),
+                [
+                    "go@go1.26.4 https://go.dev/dl/go1.26.4.src.tar.gz",
+                    "github.com/BurntSushi/toml@v1.5.0 "
+                    "https://proxy.golang.org/github.com/!burnt!sushi/toml/@v/v1.5.0.zip",
+                    "github.com/new/module@v1.2.0 https://proxy.golang.org/github.com/new/module/@v/v1.2.0.zip",
+                    "golang.org/x/net@v0.50.0 https://proxy.golang.org/golang.org/x/net/@v/v0.50.0.zip",
+                ],
+            )
 
     def test_a_module_without_license_or_under_the_gpl_is_refused(self):
         complete = {
