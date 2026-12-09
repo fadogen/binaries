@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -351,6 +353,202 @@ class DownloadRetryTests(unittest.TestCase):
         for codes in ([75, 75, 75], [1]):
             with self.subTest(codes=codes), self.assertRaises(subprocess.CalledProcessError):
                 self.attempt(codes)
+
+
+MIRROR = "https://binaries.fadogen.app/"
+TIFF = b"tiff 4.7.2 as osgeo served it"
+TIFF_SHA = hashlib.sha256(TIFF).hexdigest()
+TIFF_URL = f"{MIRROR}sources/{TIFF_SHA}/tiff-4.7.2.tar.xz"
+SHIPPED_TIFF = {"name": "libtiff", "version": "4.7.2", "sha256": TIFF_SHA, "url": TIFF_URL}
+AOM_URL = f"{MIRROR}sources/{'c' * 64}/libaom-0123456789ab.tar.gz"
+SHIPPED_AOM = {"name": "libaom", "version": "dev-main", "sha256": "c" * 64, "url": AOM_URL}
+SHIPPED_IMAP = {
+    "name": "imap",
+    "version": "2007f",
+    "sha256": "e" * 64,
+    "url": f"{MIRROR}sources/{'e' * 64}/imap.tgz",
+}
+
+
+class FakeSpc:
+    """SPC's download and dev:info, with some upstream sites down."""
+
+    def __init__(self, workspace, *, needed, down, declared, served=None, failure=75):
+        self.downloads = Path(workspace) / "downloads"
+        self.needed, self.down, self.declared = needed, set(down), declared
+        self.served = {TIFF_URL: TIFF} | (served or {})
+        self.failure = failure
+        self.calls = []
+
+    def lock(self, name, filename, content, config, version):
+        self.downloads.mkdir(exist_ok=True)
+        (self.downloads / filename).write_bytes(content)
+        path = self.downloads / ".cache.json"
+        cache = json.loads(path.read_text()) if path.exists() else {}
+        cache[name] = {
+            "source": {
+                "lock_type": "source",
+                "cache_type": "archive",
+                "filename": filename,
+                "hash": hashlib.sha1(content).hexdigest(),
+                "version": version,
+                "config": config,
+            },
+            "binary": [],
+        }
+        write_json(path, cache)
+
+    def __call__(self, arguments, cwd=None, env=None, **_):
+        self.calls.append(list(arguments))
+        command = arguments[1]
+        if command == "dev:info":
+            name = arguments[2]
+            if name not in self.declared:
+                return subprocess.CompletedProcess(arguments, 1, "", "unknown")
+            document = {"name": name, "artifact": {"source": self.declared[name]}}
+            return subprocess.CompletedProcess(arguments, 0, "[INFO] spc\n" + json.dumps(document), "")
+        if not arguments[2].startswith("--"):
+            # A probe downloads one artifact away from the build's downloads.
+            if Path(env["DOWNLOAD_PATH"]) == self.downloads:
+                raise AssertionError("A probe wrote into the build's downloads")
+            return subprocess.CompletedProcess(arguments, 75 if arguments[2] in self.down else 0)
+        redirects = dict(
+            argument.removeprefix("--custom-url=").split(":", 1)
+            for argument in arguments
+            if argument.startswith("--custom-url=")
+        )
+        path = self.downloads / ".cache.json"
+        for name in self.needed:
+            if path.exists() and name in json.loads(path.read_text()):
+                continue
+            if name in redirects:
+                url = redirects[name]
+                self.lock(name, url.rsplit("/", 1)[1], self.served[url], {"url": url}, None)
+            elif name in self.down:
+                return subprocess.CompletedProcess(arguments, self.failure)
+            else:
+                self.lock(name, f"{name}.tar.gz", name.encode(), self.declared[name], "1.0")
+        return subprocess.CompletedProcess(arguments, 0)
+
+
+class CatalogueFallbackTests(unittest.TestCase):
+    DECLARED = {
+        "curl": CURL,
+        "libtiff": {"type": "filelist", "url": "https://download.osgeo.org/libtiff/"},
+        "libaom": {"type": "git", "url": "https://aomedia.googlesource.com/aom"},
+        "imap": {"type": "url", "url": "https://imap.test/imap.tgz"},
+    }
+
+    def download(self, workspace, shipped, **fake):
+        from runtime_packages.php import download_sources
+
+        spc = FakeSpc(workspace, declared=self.DECLARED, **fake)
+        with patch("runtime_packages.php.subprocess.run", side_effect=spc):
+            taken = download_sources(
+                ["spc", "download", "--for-packages=php-cli"],
+                "spc",
+                workspace,
+                {},
+                shipped,
+                sleep=lambda _: None,
+            )
+        return taken, spc
+
+    def test_the_catalogue_ships_each_mirrored_source_with_a_version_the_target_record_first(self):
+        from runtime_packages.php import shipped_sources
+
+        newer = SHIPPED_TIFF | {"version": "4.7.3"}
+        shipped = shipped_sources(
+            [SHIPPED_TIFF, {"name": "php-src", "version": "8.5.10", "sha256": "a" * 64, "url": TIFF_URL}],
+            [
+                newer,
+                SHIPPED_IMAP,
+                {"name": "bzip2", "sha256": "f" * 64, "url": f"{MIRROR}sources/{'f' * 64}/b.tgz"},
+            ],
+            None,
+        )
+        self.assertEqual(shipped, {"libtiff": SHIPPED_TIFF, "imap": SHIPPED_IMAP})
+        for row in [
+            SHIPPED_TIFF | {"url": "https://download.osgeo.org/libtiff/tiff-4.7.2.tar.xz"},
+            SHIPPED_TIFF | {"sha256": "d" * 64},
+            SHIPPED_TIFF | {"version": 4.7},
+        ]:
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "not a mirrored archive"):
+                shipped_sources([row])
+
+    def test_a_source_whose_site_stays_down_comes_from_the_archive_the_catalogue_ships(self):
+        with tempfile.TemporaryDirectory() as temporary, redirect_stdout(StringIO()) as output:
+            taken, spc = self.download(
+                temporary,
+                {"libtiff": SHIPPED_TIFF, "imap": SHIPPED_IMAP, "libaom": SHIPPED_AOM},
+                needed=["curl", "libtiff", "libaom"],
+                down=["libtiff"],
+            )
+            self.assertEqual(taken, {"libtiff": SHIPPED_TIFF})
+            downloads = Path(temporary) / "downloads"
+            lock = {name: entry for name, _, _, entry in download_lock(downloads)}
+            self.assertEqual(lock["libtiff"]["version"], "4.7.2")
+            self.assertEqual(lock["libtiff"]["config"], {"url": TIFF_URL})
+            self.assertEqual(lock["curl"]["config"], CURL)
+            snapshot = {row["name"]: row for row in source_snapshot(downloads)}
+            self.assertEqual(snapshot["libtiff"]["sha256"], TIFF_SHA)
+            self.assertEqual(sorted(lock), ["curl", "libaom", "libtiff"])
+        # The Git tree is never probed, and a source the target does not need never enters its downloads.
+        probes = [call[2] for call in spc.calls if call[1] == "download" and not call[2].startswith("--")]
+        self.assertEqual(probes, ["imap", "libtiff"])
+        self.assertIn("::warning::The site of libtiff failed", output.getvalue())
+
+    def test_the_lock_check_accepts_a_taken_source_only_from_its_shipped_url(self):
+        taken = {"libtiff": SHIPPED_TIFF}
+        check_provenance(
+            PACKAGE,
+            [*pinned(), ("libtiff", "source", None, entry("source", {"url": TIFF_URL}))],
+            DECLARED,
+            taken,
+        )
+        moved = (
+            "libtiff",
+            "source",
+            None,
+            entry("source", {"url": f"{MIRROR}sources/{'d' * 64}/tiff.tar.xz"}),
+        )
+        with self.assertRaisesRegex(ValueError, "libtiff from its planned URL"):
+            check_provenance(PACKAGE, [*pinned(), moved], DECLARED, taken)
+
+    def test_nothing_the_catalogue_cannot_stand_in_for_is_taken_from_it(self):
+        cases = {
+            "not shipped": {"shipped": {}, "down": ["libtiff"], "needed": ["curl", "libtiff"]},
+            "a Git tree": {"shipped": {"libaom": SHIPPED_AOM}, "down": ["libaom"], "needed": ["libaom"]},
+            "not a site failure": {
+                "shipped": {"libtiff": SHIPPED_TIFF},
+                "down": ["libtiff"],
+                "needed": ["libtiff"],
+                "failure": 1,
+            },
+        }
+        for case, fake in cases.items():
+            shipped = fake.pop("shipped")
+            with (
+                self.subTest(case=case),
+                tempfile.TemporaryDirectory() as temporary,
+                redirect_stdout(StringIO()),
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                self.download(temporary, shipped, **fake)
+
+    def test_bytes_other_than_the_shipped_ones_fail_the_preparation(self):
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            redirect_stdout(StringIO()),
+            self.assertRaisesRegex(ValueError, "differs from the archive the catalogue ships"),
+        ):
+            self.download(
+                temporary,
+                {"libtiff": SHIPPED_TIFF},
+                needed=["libtiff"],
+                down=["libtiff"],
+                served={TIFF_URL: b"other bytes"},
+            )
 
 
 class DowngradeTests(unittest.TestCase):

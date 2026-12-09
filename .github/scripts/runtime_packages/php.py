@@ -19,7 +19,7 @@ from xml.etree import ElementTree
 
 from native_packages.archive import create_archive
 from native_packages.common import digest, file_digest, read_json, run, write_json
-from native_packages.copyleft import SOURCE_KEY, file_name, source_key
+from native_packages.copyleft import MIRROR, SOURCE_KEY, file_name, source_key
 from native_packages.download import Downloader
 from native_packages.planning import archive_name, fingerprint, identity, validate_receipt
 from native_packages.relocate import MACHO, binary_files, relocate_elf, sign_macho
@@ -438,6 +438,143 @@ def spc_download(arguments, workspace, env, *, sleep=time.sleep):
         sleep(wait)
 
 
+def shipped_sources(*records):
+    """The archive the catalogue ships for each source, the first record naming it winning.
+
+    Each record is the `sources` of a published package: every source SPC
+    downloaded for it, with its version and the bytes upstream served, mirrored
+    under their SHA-256 on binaries.fadogen.app. php-src and Xdebug come from
+    planned URLs and are left out, and so is any source without a version.
+    """
+    shipped = {}
+    for record in records:
+        for row in record or []:
+            if not isinstance(row, dict):
+                raise ValueError("Invalid published PHP source")
+            name, version, url = row.get("name"), row.get("version"), row.get("url")
+            if name in PINNED_ARTIFACTS.values() or name == "spc-source" or version is None:
+                continue
+            key = SOURCE_KEY.fullmatch(url.removeprefix(MIRROR)) if isinstance(url, str) else None
+            if (
+                not isinstance(name, str)
+                or not isinstance(version, str)
+                or key is None
+                or key[1] != row.get("sha256")
+            ):
+                raise ValueError(f"Published PHP source {name} is not a mirrored archive")
+            shipped.setdefault(name, {"name": name, "version": version, "sha256": key[1], "url": url})
+    return shipped
+
+
+def locked_sources(downloads):
+    """The sources SPC has downloaded so far, none before its lock exists."""
+    lock = Path(downloads) / ".cache.json"
+    if not lock.exists() or not read_json(lock):
+        return set()
+    return {name for name, kind, _, _ in download_lock(downloads) if kind == "source"}
+
+
+def unreachable_sources(spc, names, workspace, env):
+    """The sources among `names` whose site fails when SPC downloads each one alone.
+
+    Each probe downloads into a scratch directory, so nothing it fetches enters
+    the build, whether or not the target needs that source.
+    """
+    failed = []
+    with tempfile.TemporaryDirectory(prefix="probe-", dir=workspace) as scratch:
+        for name in names:
+            arguments = [str(spc), "download", name, "--source-only", "--no-alt", "--retry=2"]
+            code = subprocess.run(arguments, cwd=workspace, env=env | {"DOWNLOAD_PATH": scratch}).returncode
+            if code == DOWNLOAD_ERROR:
+                failed.append(name)
+    return failed
+
+
+def replaceable_sources(spc, names, workspace, env):
+    """The sources among `names` SPC downloads as an archive the catalogue can stand in for.
+
+    A Git tree, a download SPC programs itself, or a name this SPC no longer
+    declares is left out.
+    """
+    usable = []
+    for name in names:
+        info = subprocess.run(
+            [str(spc), "dev:info", name, "--json"], cwd=workspace, env=env, capture_output=True, text=True
+        )
+        if info.returncode != 0:
+            continue
+        declared = json_document(info.stdout)
+        artifact = declared.get("artifact")
+        if declared.get("name") != name or declared.get("artifact_name") not in [None, name]:
+            continue
+        source = artifact.get("source") if isinstance(artifact, dict) else None
+        if isinstance(source, dict) and source.get("type") not in [None, "git", "custom"]:
+            usable.append(name)
+    return usable
+
+
+def download_sources(arguments, spc, workspace, env, shipped, *, sleep=time.sleep):
+    """Download from upstream, taking a source whose site stays down from the catalogue.
+
+    When SPC still fails after its waits, each shipped archive source it has
+    not downloaded yet is tried alone. Those whose site fails come from the
+    archive the catalogue ships through a custom URL, and the download runs
+    again, the other sources still from upstream. Returns the shipped rows it
+    took, by name.
+    """
+    workspace = Path(workspace)
+    taken = {}
+    while True:
+        redirects = [f"--custom-url={name}:{row['url']}" for name, row in sorted(taken.items())]
+        try:
+            spc_download([*arguments, *redirects], workspace, env, sleep=sleep)
+            break
+        except subprocess.CalledProcessError as error:
+            if error.returncode != DOWNLOAD_ERROR:
+                raise
+            missing = sorted(set(shipped) - locked_sources(workspace / "downloads") - set(taken))
+            failed = unreachable_sources(
+                spc, replaceable_sources(spc, missing, workspace, env), workspace, env
+            )
+            if not failed:
+                raise
+            for name in failed:
+                taken[name] = shipped[name]
+                print(
+                    f"::warning::The site of {name} failed: SPC takes {name} {shipped[name]['version']} "
+                    f"from {shipped[name]['url']}, the archive the catalogue ships",
+                    flush=True,
+                )
+    record_shipped_versions(workspace / "downloads", taken)
+    return taken
+
+
+def record_shipped_versions(downloads, taken):
+    """Check each source taken from the catalogue and lock the version it ships.
+
+    SPC locks no version for a custom URL. The shipped version is the one
+    upstream's download locked for the same bytes.
+    """
+    if not taken:
+        return
+    downloads = Path(downloads).resolve()
+    cache = read_json(downloads / ".cache.json")
+    for name, row in taken.items():
+        entry = (cache.get(name) or {}).get("source")
+        if (
+            not isinstance(entry, dict)
+            or entry.get("cache_type") != "archive"
+            or entry.get("config") != {"url": row["url"]}
+            or entry.get("version") is not None
+        ):
+            raise ValueError(f"SPC did not download {name} from the catalogue")
+        path = (downloads / str(entry.get("filename"))).resolve()
+        if not path.is_relative_to(downloads) or not path.is_file() or file_digest(path) != row["sha256"]:
+            raise ValueError(f"Downloaded {name} differs from the archive the catalogue ships")
+        entry["version"] = row["version"]
+    write_json(downloads / ".cache.json", cache)
+
+
 def release_arguments(spc, names):
     return [
         str(spc),
@@ -597,17 +734,22 @@ def custom_download(config):
     return config == "custom" or (isinstance(config, dict) and config.get("type") == "custom")
 
 
-def check_provenance(package, lock, declared):
-    """Accept only downloads from the primary location SPC declares for each artifact."""
+def check_provenance(package, lock, declared, taken=None):
+    """Accept only downloads from the primary location SPC declares for each artifact.
+
+    php-src and Xdebug come from their planned URLs, and each source in `taken`
+    from the archive the catalogue ships for it.
+    """
     pinned = {
         PINNED_ARTIFACTS[item["name"]]: item["url"]
         for item in package["components"]
         if item["name"] in PINNED_ARTIFACTS
     }
+    planned = pinned | {name: row["url"] for name, row in (taken or {}).items()}
     for name, kind, platform, entry in lock:
         config = entry.get("config")
-        if name in pinned:
-            if kind != "source" or entry["cache_type"] != "archive" or config != {"url": pinned[name]}:
+        if name in planned:
+            if kind != "source" or entry["cache_type"] != "archive" or config != {"url": planned[name]}:
                 raise ValueError(f"SPC did not download {name} from its planned URL")
             continue
         if kind == "binary" and name not in HOST_TOOLS:
@@ -733,12 +875,14 @@ def check_downgrades(package, lock, sources, published):
             )
 
 
-def prepare(package, workspace, cache, published=None):
+def prepare(package, workspace, cache, published=None, sibling=None):
     """Download and check the target's inputs, then describe them as a snapshot.
 
     An extension SPC still resolves at a release php.json records as
     incompatible with the branch is left out of the download and the build.
-    `published` lists the sources of the package the target currently serves.
+    `published` lists the sources of the package the target currently serves,
+    and `sibling` those of the other compiled service on the same branch and
+    target: a source whose site stays down comes from one of their archives.
     """
     if package["packager"] != php_packager_digest():
         raise ValueError("PHP recipe changed after planning")
@@ -768,14 +912,20 @@ def prepare(package, workspace, cache, published=None):
     releases = extension_releases(spc, list(incompatible), workspace, authenticated)
     withheld = withheld_extensions(incompatible, releases)
     built = [name for name in package["extensions"] if name not in withheld]
-    spc_download(download_arguments(spc, package | {"extensions": built}), workspace, authenticated)
+    taken = download_sources(
+        download_arguments(spc, package | {"extensions": built}),
+        spc,
+        workspace,
+        authenticated,
+        shipped_sources(published, sibling),
+    )
     if package["service"] == "frankenphp":
         spc_download(go_download_arguments(spc), workspace, anonymous)
     if package["os"] == "linux":
         spc_download(toolchain_download_arguments(spc), workspace, anonymous)
     lock = download_lock(workspace / "downloads")
     names = sorted({name for name, *_ in lock} - set(PINNED_ARTIFACTS.values()))
-    check_provenance(package, lock, declared_artifacts(spc, names, workspace, anonymous))
+    check_provenance(package, lock, declared_artifacts(spc, names, workspace, anonymous), taken)
     sources = source_snapshot(workspace / "downloads")
     check_downgrades(package, lock, sources, published)
     check_pinned_sources(package, sources)

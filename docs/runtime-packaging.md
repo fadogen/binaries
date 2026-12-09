@@ -65,8 +65,22 @@ concurrency group, described with the
   later SPC falls back to one implicitly, as 2.x did when it served libiconv 1.19
   for 1.19.1 while ftp.gnu.org was unreachable. When a site fails, the download
   runs again after one minute, then after three, since ftp.gnu.org refuses
-  connections for minutes at a time. A site still unreachable fails the preparation
-  step, the target keeps its published package, and the next run retries.
+  connections for minutes at a time. A site can stay down much longer:
+  download.osgeo.org, libtiff's only host, failed over and over for more than an
+  hour on 2026-12-09. So when the download still fails, each archive source the
+  catalogue already ships for the target, and that SPC has not downloaded yet, is
+  downloaded alone into a scratch directory. Each one whose site fails then comes from the
+  copy the catalogue ships on `binaries.fadogen.app`, through a custom URL, and the
+  download runs again, every other source still from upstream. That copy holds the
+  bytes upstream served, checked against the SHA-256 the catalogue records, and
+  preparation writes its version into SPC's lock, so the snapshot and the
+  fingerprint read as they would have from upstream. The lock check accepts that
+  URL for those sources only. The target's own record comes first, then the record
+  of the other compiled service on the same branch and target, which a FrankenPHP
+  never published relies on. The run shows each source taken from the catalogue as
+  a warning. A source the catalogue does not ship, a Git tree or a download SPC
+  programs itself still fails the preparation step: the target keeps its published
+  package, and the next run retries.
   Compilation then reads only the snapshot.
   No locked version may move backwards. Preparation compares each artifact with the
   version the target's published package lists in its `sources`, and fails, naming
