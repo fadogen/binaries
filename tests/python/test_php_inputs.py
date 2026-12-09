@@ -334,15 +334,33 @@ class PhpInputTests(unittest.TestCase):
 
 
 class DownloadRetryTests(unittest.TestCase):
-    def attempt(self, codes):
+    def attempt(self, codes, failed=None):
+        """Run a download whose attempts exit with `codes`, each failure naming `failed`."""
         from runtime_packages.php import spc_download
 
-        waits, calls = [], iter(codes)
-        with patch(
-            "runtime_packages.php.subprocess.run",
-            side_effect=lambda *_, **__: subprocess.CompletedProcess([], next(calls)),
+        waits, calls, logs = [], iter(codes), []
+
+        def run(arguments, cwd=None, env=None, **_):
+            code = next(calls)
+            logs.append(env["SPC_LOGS_DIR"])
+            if code and failed:
+                # As SPC 3.0.0 logs it, colours stripped.
+                Path(env["SPC_LOGS_DIR"], "spc.output.log").write_text(
+                    f"[INFO] Downloading\n Download failed\nFailed artifact: {failed}\n"
+                )
+            return subprocess.CompletedProcess(arguments, code)
+
+        with (
+            tempfile.TemporaryDirectory() as workspace,
+            patch("runtime_packages.php.subprocess.run", side_effect=run),
         ):
-            spc_download(["spc", "download"], "/w", {}, sleep=waits.append)
+            try:
+                spc_download(["spc", "download"], workspace, {}, sleep=waits.append)
+            finally:
+                # Each attempt logs apart, inside the logs the job keeps.
+                self.assertEqual(len(set(logs)), len(logs))
+                for log in logs:
+                    self.assertTrue(Path(log).is_relative_to(Path(workspace, "log")))
         return waits
 
     def test_a_failed_download_site_is_tried_again_after_a_wait(self):
@@ -350,9 +368,17 @@ class DownloadRetryTests(unittest.TestCase):
         self.assertEqual(self.attempt([75, 75, 0]), [60, 180])
 
     def test_other_failures_and_a_site_still_down_fail_the_preparation(self):
+        from runtime_packages.php import SiteDown
+
         for codes in ([75, 75, 75], [1]):
             with self.subTest(codes=codes), self.assertRaises(subprocess.CalledProcessError):
                 self.attempt(codes)
+        with self.assertRaises(SiteDown) as down:
+            self.attempt([75, 75, 75], failed="libtiff")
+        self.assertEqual(down.exception.artifact, "libtiff")
+        with self.assertRaises(SiteDown) as down:
+            self.attempt([75, 75, 75])
+        self.assertIsNone(down.exception.artifact)
 
 
 MIRROR = "https://binaries.fadogen.app/"
@@ -373,11 +399,11 @@ SHIPPED_IMAP = {
 class FakeSpc:
     """SPC's download and dev:info, with some upstream sites down."""
 
-    def __init__(self, workspace, *, needed, down, declared, served=None, failure=75):
+    def __init__(self, workspace, *, needed, down, declared, served=None, failure=75, names=True):
         self.downloads = Path(workspace) / "downloads"
         self.needed, self.down, self.declared = needed, set(down), declared
         self.served = {TIFF_URL: TIFF} | (served or {})
-        self.failure = failure
+        self.failure, self.names = failure, names
         self.calls = []
 
     def lock(self, name, filename, content, config, version):
@@ -407,11 +433,6 @@ class FakeSpc:
                 return subprocess.CompletedProcess(arguments, 1, "", "unknown")
             document = {"name": name, "artifact": {"source": self.declared[name]}}
             return subprocess.CompletedProcess(arguments, 0, "[INFO] spc\n" + json.dumps(document), "")
-        if not arguments[2].startswith("--"):
-            # A probe downloads one artifact away from the build's downloads.
-            if Path(env["DOWNLOAD_PATH"]) == self.downloads:
-                raise AssertionError("A probe wrote into the build's downloads")
-            return subprocess.CompletedProcess(arguments, 75 if arguments[2] in self.down else 0)
         redirects = dict(
             argument.removeprefix("--custom-url=").split(":", 1)
             for argument in arguments
@@ -425,6 +446,9 @@ class FakeSpc:
                 url = redirects[name]
                 self.lock(name, url.rsplit("/", 1)[1], self.served[url], {"url": url}, None)
             elif name in self.down:
+                # SPC stops at the first artifact that fails and names it.
+                if self.names:
+                    Path(env["SPC_LOGS_DIR"], "spc.output.log").write_text(f"Failed artifact: {name}\n")
                 return subprocess.CompletedProcess(arguments, self.failure)
             else:
                 self.lock(name, f"{name}.tar.gz", name.encode(), self.declared[name], "1.0")
@@ -493,10 +517,32 @@ class CatalogueFallbackTests(unittest.TestCase):
             snapshot = {row["name"]: row for row in source_snapshot(downloads)}
             self.assertEqual(snapshot["libtiff"]["sha256"], TIFF_SHA)
             self.assertEqual(sorted(lock), ["curl", "libaom", "libtiff"])
-        # The Git tree is never probed, and a source the target does not need never enters its downloads.
-        probes = [call[2] for call in spc.calls if call[1] == "download" and not call[2].startswith("--")]
-        self.assertEqual(probes, ["imap", "libtiff"])
+        # SPC named libtiff: only libtiff came from the catalogue, the Git tree and the rest from upstream.
+        inspected = [call[2] for call in spc.calls if call[1] == "dev:info"]
+        self.assertEqual(inspected, ["libtiff"])
         self.assertIn("::warning::The site of libtiff failed", output.getvalue())
+
+    def test_a_second_site_down_costs_another_round(self):
+        imap = b"imap 2007f as its site served it"
+        sha = hashlib.sha256(imap).hexdigest()
+        imap_row = SHIPPED_IMAP | {"sha256": sha, "url": f"{MIRROR}sources/{sha}/imap.tgz"}
+        with tempfile.TemporaryDirectory() as temporary, redirect_stdout(StringIO()) as output:
+            taken, spc = self.download(
+                temporary,
+                {"libtiff": SHIPPED_TIFF, "imap": imap_row},
+                needed=["libtiff", "imap"],
+                down=["libtiff", "imap"],
+                served={imap_row["url"]: imap},
+            )
+        self.assertEqual(taken, {"libtiff": SHIPPED_TIFF, "imap": imap_row})
+        builds = [call for call in spc.calls if call[1] == "download"]
+        # Three attempts per round, the third round downloading both from the catalogue.
+        self.assertEqual(len(builds), 7)
+        self.assertEqual(
+            [argument for argument in builds[-1] if argument.startswith("--custom-url=")],
+            [f"--custom-url=imap:{imap_row['url']}", f"--custom-url=libtiff:{TIFF_URL}"],
+        )
+        self.assertIn("::warning::The site of imap failed", output.getvalue())
 
     def test_a_shipped_source_the_target_does_not_request_stays_out_of_what_it_took(self):
         # FrankenPHP leaves imap out while the PHP record beside it ships imap.
@@ -539,6 +585,12 @@ class CatalogueFallbackTests(unittest.TestCase):
                 "down": ["libtiff"],
                 "needed": ["libtiff"],
                 "failure": 1,
+            },
+            "no artifact named": {
+                "shipped": {"libtiff": SHIPPED_TIFF},
+                "down": ["libtiff"],
+                "needed": ["libtiff"],
+                "names": False,
             },
         }
         for case, fake in cases.items():

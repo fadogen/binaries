@@ -425,17 +425,45 @@ def download_arguments(spc, package):
 # waits and runs again before the target gives up.
 DOWNLOAD_ERROR = 75
 DOWNLOAD_WAITS = (60, 180)
+# The line SPC's output log carries for the artifact whose download failed.
+FAILED_ARTIFACT = re.compile(r"^\s*Failed artifact: (\S+)\s*$", re.MULTILINE)
+
+
+class SiteDown(subprocess.CalledProcessError):
+    """A download whose site still failed after the waits, with the artifact SPC names."""
+
+    def __init__(self, returncode, cmd, artifact):
+        super().__init__(returncode, cmd)
+        self.artifact = artifact
 
 
 def spc_download(arguments, workspace, env, *, sleep=time.sleep):
+    """Run an SPC download, again after each wait while a download site fails.
+
+    Each attempt logs into its own directory under the workspace's `log`, so
+    the artifact SPC names in the output log of the last one is the artifact
+    that attempt could not download.
+    """
+    logs = Path(workspace) / "log" / "downloads"
     for wait in (*DOWNLOAD_WAITS, None):
-        code = subprocess.run(arguments, cwd=workspace, env=env).returncode
+        logs.mkdir(parents=True, exist_ok=True)
+        attempt = tempfile.mkdtemp(prefix="attempt-", dir=logs)
+        code = subprocess.run(arguments, cwd=workspace, env=env | {"SPC_LOGS_DIR": attempt}).returncode
         if code == 0:
             return
-        if code != DOWNLOAD_ERROR or wait is None:
+        if code != DOWNLOAD_ERROR:
             raise subprocess.CalledProcessError(code, arguments)
+        if wait is None:
+            raise SiteDown(code, arguments, failed_artifact(attempt))
         print(f"A download site failed, SPC downloads again in {wait} seconds", flush=True)
         sleep(wait)
+
+
+def failed_artifact(logs):
+    """The artifact SPC names in the failure it logged under `logs`, if any."""
+    log = Path(logs) / "spc.output.log"
+    names = FAILED_ARTIFACT.findall(log.read_text(errors="replace")) if log.is_file() else []
+    return names[-1] if names else None
 
 
 def shipped_sources(*records):
@@ -466,63 +494,34 @@ def shipped_sources(*records):
     return shipped
 
 
-def locked_sources(downloads):
-    """The sources SPC has downloaded so far, none before its lock exists."""
-    lock = Path(downloads) / ".cache.json"
-    if not lock.exists() or not read_json(lock):
-        return set()
-    return {name for name, kind, _, _ in download_lock(downloads) if kind == "source"}
+def replaceable_source(spc, name, workspace, env):
+    """Whether SPC downloads `name` as an archive the catalogue can stand in for.
 
-
-def unreachable_sources(spc, names, workspace, env):
-    """The sources among `names` whose site fails when SPC downloads each one alone.
-
-    Each probe downloads into a scratch directory, so nothing it fetches enters
-    the build, whether or not the target needs that source.
+    A Git tree, a download SPC programs itself, or a name this SPC does not
+    declare as its own artifact is not.
     """
-    failed = []
-    with tempfile.TemporaryDirectory(prefix="probe-", dir=workspace) as scratch:
-        for name in names:
-            arguments = [str(spc), "download", name, "--source-only", "--no-alt", "--retry=2"]
-            code = subprocess.run(arguments, cwd=workspace, env=env | {"DOWNLOAD_PATH": scratch}).returncode
-            if code == DOWNLOAD_ERROR:
-                failed.append(name)
-    return failed
-
-
-def replaceable_sources(spc, names, workspace, env):
-    """The sources among `names` SPC downloads as an archive the catalogue can stand in for.
-
-    A Git tree, a download SPC programs itself, or a name this SPC no longer
-    declares is left out.
-    """
-    usable = []
-    for name in names:
-        info = subprocess.run(
-            [str(spc), "dev:info", name, "--json"], cwd=workspace, env=env, capture_output=True, text=True
-        )
-        if info.returncode != 0:
-            continue
-        declared = json_document(info.stdout)
-        artifact = declared.get("artifact")
-        if declared.get("name") != name or declared.get("artifact_name") not in [None, name]:
-            continue
-        source = artifact.get("source") if isinstance(artifact, dict) else None
-        if isinstance(source, dict) and source.get("type") not in [None, "git", "custom"]:
-            usable.append(name)
-    return usable
+    info = subprocess.run(
+        [str(spc), "dev:info", name, "--json"], cwd=workspace, env=env, capture_output=True, text=True
+    )
+    if info.returncode != 0:
+        return False
+    declared = json_document(info.stdout)
+    artifact = declared.get("artifact")
+    if declared.get("name") != name or declared.get("artifact_name") not in [None, name]:
+        return False
+    source = artifact.get("source") if isinstance(artifact, dict) else None
+    return isinstance(source, dict) and source.get("type") not in [None, "git", "custom"]
 
 
 def download_sources(arguments, spc, workspace, env, shipped, *, sleep=time.sleep):
     """Download from upstream, taking a source whose site stays down from the catalogue.
 
-    When SPC still fails after its waits, each shipped archive source it has
-    not downloaded yet is tried alone. Those whose site fails come from the
-    archive the catalogue ships through a custom URL, and the download runs
-    again, the other sources still from upstream. The shipped sources can name
-    more than the target requests, the sibling's among them, and SPC resolves
-    the requested ones only as it downloads. Returns the shipped rows the build
-    downloaded, by name.
+    When SPC still fails after its waits, the artifact it names as failed
+    comes from the archive the catalogue ships for it through a custom URL,
+    if the catalogue ships one and SPC downloads it as an archive, and the
+    download runs again, the other sources still from upstream. SPC stops at
+    the first source that fails, so a second site down costs another round.
+    Returns the shipped rows taken, by name.
     """
     workspace = Path(workspace)
     taken = {}
@@ -531,19 +530,18 @@ def download_sources(arguments, spc, workspace, env, shipped, *, sleep=time.slee
         try:
             spc_download([*arguments, *redirects], workspace, env, sleep=sleep)
             break
-        except subprocess.CalledProcessError as error:
-            if error.returncode != DOWNLOAD_ERROR:
+        except SiteDown as error:
+            name = error.artifact
+            if (
+                name is None
+                or name in taken
+                or name not in shipped
+                or not replaceable_source(spc, name, workspace, env)
+            ):
                 raise
-            missing = sorted(set(shipped) - locked_sources(workspace / "downloads") - set(taken))
-            failed = unreachable_sources(
-                spc, replaceable_sources(spc, missing, workspace, env), workspace, env
-            )
-            if not failed:
-                raise
-            for name in failed:
-                taken[name] = shipped[name]
-                print(f"The site of {name} failed: the download takes it from the catalogue", flush=True)
-    taken = record_shipped_versions(workspace / "downloads", taken)
+            taken[name] = shipped[name]
+            print(f"The site of {name} failed: the download takes it from the catalogue", flush=True)
+    record_shipped_versions(workspace / "downloads", taken)
     for name, row in sorted(taken.items()):
         print(
             f"::warning::The site of {name} failed: SPC took {name} {row['version']} "
@@ -556,21 +554,15 @@ def download_sources(arguments, spc, workspace, env, shipped, *, sleep=time.slee
 def record_shipped_versions(downloads, taken):
     """Check each source taken from the catalogue and lock the version it ships.
 
-    SPC applies a custom URL only to a source the build requests, so a taken
-    source absent from the lock never entered the build and is left out. SPC
-    locks no version for a custom URL. The shipped version is the one
-    upstream's download locked for the same bytes. Returns the taken sources
-    the build downloaded.
+    SPC locks no version for a custom URL. The shipped version is the one
+    upstream's download locked for the same bytes. Returns the sources taken.
     """
     if not taken:
         return {}
     downloads = Path(downloads).resolve()
     cache = read_json(downloads / ".cache.json")
-    downloaded = {}
     for name, row in taken.items():
         entry = (cache.get(name) or {}).get("source")
-        if entry is None:
-            continue
         if (
             not isinstance(entry, dict)
             or entry.get("cache_type") != "archive"
@@ -582,9 +574,8 @@ def record_shipped_versions(downloads, taken):
         if not path.is_relative_to(downloads) or not path.is_file() or file_digest(path) != row["sha256"]:
             raise ValueError(f"Downloaded {name} differs from the archive the catalogue ships")
         entry["version"] = row["version"]
-        downloaded[name] = row
     write_json(downloads / ".cache.json", cache)
-    return downloaded
+    return taken
 
 
 def release_arguments(spc, names):
