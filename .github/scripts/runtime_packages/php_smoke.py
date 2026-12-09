@@ -267,6 +267,21 @@ def frankenphp_environment(harness, package):
     return environment, loaded
 
 
+def octane_release(build_info):
+    """The FrankenPHP release Laravel Octane reads from `frankenphp build-info`.
+
+    Octane 2 takes the first line that starts with `dep` and names
+    github.com/dunglas/frankenphp, and keeps what follows its last `v`. Below
+    its floor it offers to download another FrankenPHP into the project,
+    which Fadogen's own binary exists to avoid. SPC builds FrankenPHP from a
+    local source tree, so only the release its Caddy module requires names it.
+    """
+    for line in build_info.splitlines():
+        if line.startswith("dep") and "github.com/dunglas/frankenphp" in line:
+            return line.strip().rpartition("v")[2]
+    return None
+
+
 def frankenphp(harness, package):
     """Qualify FrankenPHP: its release, its PHP, its extensions and a worker.
 
@@ -280,6 +295,10 @@ def frankenphp(harness, package):
         f"FrankenPHP v{package['frankenphp']} PHP {package['version']} Caddy"
         in harness.command([binary, "version"], env=environment),
         "FrankenPHP reports another release or another PHP",
+    )
+    require(
+        octane_release(harness.command([binary, "build-info"], env=environment)) == package["frankenphp"],
+        "Octane would read another FrankenPHP release from build-info",
     )
     require(
         harness.command([binary, "php-cli", "-r", "echo PHP_VERSION, ' ', PHP_ZTS;"], env=environment)

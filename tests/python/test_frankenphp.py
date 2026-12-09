@@ -26,7 +26,7 @@ from runtime_packages.php import (
     resolved_package,
     spc_packages,
 )
-from runtime_packages.php_smoke import frankenphp, frankenphp_environment
+from runtime_packages.php_smoke import frankenphp, frankenphp_environment, octane_release
 from runtime_packages.smoke import Harness
 from runtime_packages.staleness import published_versions
 from runtime_packages.storage import reconcile
@@ -381,6 +381,18 @@ class FrankenPHPCatalogueTests(unittest.TestCase):
             published_versions({"metadata-composer.json": {}})
 
 
+# What `frankenphp build-info` prints for a build from SPC, which replaces
+# FrankenPHP's modules with its local source tree.
+BUILD_INFO = """go\tgo1.26.3
+path\tcaddy
+mod\tcaddy\t(devel)\t
+dep\tgithub.com/dunglas/caddy-cbrotli\tv1.0.1\th1:abc=
+dep\tgithub.com/dunglas/frankenphp\tv1.14.1
+=>\t/build/source/frankenphp\t(devel)\t
+dep\tgithub.com/dunglas/frankenphp/caddy\tv1.14.1
+=>\t/build/source/frankenphp/caddy\t(devel)\t
+build\t-buildmode=pie"""
+
 FAKE_FRANKENPHP = r"""
 import json, os, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -392,6 +404,8 @@ assert "zend_extension=xdebug" in ini.splitlines(), ini
 arguments = sys.argv[1:]
 if arguments == ["version"]:
     print("FrankenPHP v1.14.1 PHP 8.5.10 Caddy")
+elif arguments == ["build-info"]:
+    print(BUILD_INFO)
 elif arguments[:2] == ["php-cli", "-r"]:
     sys.stdout.write("8.5.10 1")
 elif arguments[0] == "php-cli":
@@ -433,7 +447,7 @@ class FrankenPHPQualificationTests(unittest.TestCase):
         for path in [root, scratch, evidence]:
             path.mkdir()
         binary = root / "frankenphp"
-        binary.write_text(f"#!{sys.executable}\n{FAKE_FRANKENPHP}")
+        binary.write_text(f"#!{sys.executable}\nBUILD_INFO = {BUILD_INFO!r}\n{FAKE_FRANKENPHP}")
         binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
         return Harness(root, scratch, evidence, native=False)
 
@@ -475,6 +489,34 @@ class FrankenPHPQualificationTests(unittest.TestCase):
                     frankenphp(harness, package)
             finally:
                 harness.close()
+
+    def test_a_release_octane_would_refuse_fails_qualification(self):
+        # A local replacement that no require names reads as a pseudo-version,
+        # below Octane's floor: Octane would offer its own download.
+        package = resolved_package(frankenphp_package(php_package(), FRANKENPHP), sources(), {})
+        unpinned = BUILD_INFO.replace(
+            "dunglas/frankenphp\tv1.14.1\n", "dunglas/frankenphp\tv0.0.0-00010101000000-000000000000\n"
+        )
+        self.assertNotEqual(unpinned, BUILD_INFO)
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {"PHP_BASELINE_CPU": "skip"}):
+            harness = self.harness(Path(temporary))
+            binary = harness.root / "frankenphp"
+            binary.write_text(binary.read_text().replace(repr(BUILD_INFO), repr(unpinned), 1))
+            try:
+                with self.assertRaisesRegex(RuntimeError, "Octane would read"):
+                    frankenphp(harness, package)
+            finally:
+                harness.close()
+
+
+class OctaneReleaseTests(unittest.TestCase):
+    def test_octane_reads_the_first_frankenphp_dependency(self):
+        self.assertEqual(octane_release(BUILD_INFO), "1.14.1")
+        self.assertEqual(
+            octane_release("dep\tgithub.com/dunglas/frankenphp\tv0.0.0-00010101000000-000000000000\n"),
+            "0.0.0-00010101000000-000000000000",
+        )
+        self.assertIsNone(octane_release("mod\tgithub.com/dunglas/frankenphp/caddy\t(devel)"))
 
 
 if __name__ == "__main__":

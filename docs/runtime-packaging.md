@@ -146,7 +146,9 @@ concurrency group, described with the
   copied from the module cache the build filled, and `SOURCES.txt` names where the
   exact source of each one is downloaded, which the MPL asks of a binary. A module
   without a license text, or under a GNU license, fails the build. Qualification checks the release and
-  the PHP version FrankenPHP reports, its thread safety, the extension probe through
+  the PHP version FrankenPHP reports, the release Laravel Octane reads from
+  `frankenphp build-info`, below whose floor Octane would offer its own download,
+  its thread safety, the extension probe through
   `frankenphp php-cli`, under QEMU on Linux too, and a worker that counts its
   requests and must answer 1, then 2. Before PHP 8.6, `php-cli` takes a script and
   no option, so its settings come from a `php.ini` that `PHPRC` names. Each receipt
