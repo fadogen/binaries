@@ -75,6 +75,16 @@
       "sqlsrv": "5.13.3"
     }
   },
+  "frankenphp": {
+    "minimum": "1.13.2",
+    "packages": [
+      "brotli",
+      "watcher"
+    ],
+    "without": [
+      "imap"
+    ]
+  },
   "spc": {
     "version": "3.0.0",
     "assets": {

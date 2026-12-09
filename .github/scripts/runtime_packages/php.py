@@ -33,8 +33,20 @@ from .sources import SourceCache, get_json, request, windows_php_source
 PINNED_ARTIFACTS = {"php-src": "php-src", "xdebug": "ext-xdebug"}
 
 # Build tools SPC installs from a prebuilt binary. Nothing they contain is linked
-# into PHP; every library is compiled from its source.
-HOST_TOOLS = {"pkg-config", "zig"}
+# into PHP; every library is compiled from its source. Go's runtime and standard
+# library do link into FrankenPHP, and their license texts ship with it.
+HOST_TOOLS = {"pkg-config", "zig", "go-xcaddy"}
+
+# The services this recipe compiles: PHP's CLI and FPM, and FrankenPHP, a second
+# build of the same branch with thread safety, which FrankenPHP requires.
+COMPILED = {"php", "frankenphp"}
+
+# License texts at the root of a Go module.
+GO_LICENSE_FILE = re.compile(r"(?:LICEN[CS]E|COPYING|NOTICE|PATENTS)(?:[._-][A-Za-z0-9._-]*)?", re.IGNORECASE)
+# The header of every GNU license. Go links each module statically: PHP cannot be
+# combined with the GPL or the AGPL, and the LGPL would ask for the module's
+# corresponding source and the means to relink, which no Go build offers.
+GO_GNU_LICENSE = re.compile(r"GNU (?:AFFERO |LESSER |LIBRARY )?GENERAL PUBLIC LICENSE\s+Version")
 
 # Zig links Linux PHP against glibc 2.17 symbols, so the archive runs on any
 # glibc distribution since then and can still load shared extensions. The
@@ -64,7 +76,23 @@ PRERELEASES = ["dev", "alpha", "beta", "pre", "rc"]
 TOKEN_VARIABLES = {"GH_TOKEN", "GITHUB_TOKEN", "GITHUB_USER"}
 
 # The recipe owns the toolchain: an inherited selection would change the build.
-TOOLCHAIN_VARIABLES = {"SPC_LIBC", "SPC_TARGET", "SPC_TOOLCHAIN", "SPC_DEFAULT_LDFLAGS", "SPC_EXTRA_PHP_VARS"}
+TOOLCHAIN_VARIABLES = {
+    "SPC_LIBC",
+    "SPC_TARGET",
+    "SPC_TOOLCHAIN",
+    "SPC_DEFAULT_LDFLAGS",
+    "SPC_EXTRA_PHP_VARS",
+    "SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES",
+    "SPC_CMD_VAR_FRANKENPHP_GO_TAGS",
+}
+
+# SPC's env.ini adds the Caddy modules of Mercure and Vulcain to every FrankenPHP.
+# Both are under the AGPL, which PHP cannot be combined with, and Octane needs
+# neither: its Caddyfile names Mercure only when the application configures a hub.
+# Caddy keeps the Brotli encoder that Caddyfile asks for, and the `nomercure` tag
+# leaves out the Mercure hub FrankenPHP itself would link.
+FRANKENPHP_XCADDY_MODULES = "--with github.com/dunglas/caddy-cbrotli"
+FRANKENPHP_GO_TAGS = "nomercure"
 
 # PHP 8.6's configure defines HAVE_EPOLL_PWAIT2 when the headers declare
 # epoll_pwait2, even after the link test failed. Zig's glibc headers declare it,
@@ -315,19 +343,65 @@ def php_plan(config, targets, cache):
                         ),
                     },
                 ]
-            package["deps"] = fingerprint(package)
-            package["id"] = identity(package)
-            package["filename"] = archive_name(package, package["deps"])
-            packages.append(package)
-    return {"packages": packages, "supported": branches, "tools": ["php"]}
+            packages.append(planned(package))
+            if package["engine"] == "spc":
+                packages.append(planned(frankenphp_package(package, config["frankenphp"])))
+    return {"packages": packages, "supported": branches, "tools": ["php", "frankenphp"]}
+
+
+def planned(package):
+    package["deps"] = fingerprint(package)
+    package["id"] = identity(package)
+    package["filename"] = archive_name(package, package["deps"])
+    return package
+
+
+def frankenphp_package(php, frankenphp):
+    """The FrankenPHP of a branch and Unix target, from the recipe of its PHP package.
+
+    `frankenphp` names the oldest FrankenPHP release the build accepts, the
+    packages it builds in, whose absence FrankenPHP would only note with a tag,
+    and the extensions of PHP it leaves out because SPC refuses them in a
+    thread safe build.
+    """
+    if (
+        not isinstance(frankenphp.get("minimum"), str)
+        or version_key(frankenphp["minimum"]) is None
+        or not all(
+            isinstance(frankenphp.get(key), list)
+            and all(isinstance(name, str) and name for name in frankenphp[key])
+            for key in ["packages", "without"]
+        )
+    ):
+        raise ValueError("php.json describes no valid FrankenPHP build")
+    without = frankenphp["without"]
+    if len(set(without)) != len(without) or not set(without) <= set(php["extensions"]):
+        raise ValueError("FrankenPHP leaves out an extension its PHP does not build, or one twice")
+    package = {key: value for key, value in php.items() if key not in ["deps", "id", "filename"]}
+    components = []
+    for component in php["components"]:
+        if component["name"] == "recipe":
+            component = {
+                "name": "recipe",
+                "sha256": digest({"php": component["sha256"], "frankenphp": frankenphp}),
+            }
+        components.append(dict(component))
+    return package | {
+        "service": "frankenphp",
+        "frankenphp_minimum": frankenphp["minimum"],
+        "packages": list(frankenphp["packages"]),
+        "extensions": [name for name in php["extensions"] if name not in without],
+        "without": list(without),
+        "components": components,
+    }
 
 
 def spc_packages(package):
-    return [
-        "php-cli",
-        "php-fpm",
-        *(f"ext-{name}" for name in package["extensions"] + package["shared_extensions"]),
-    ]
+    if package["service"] == "frankenphp":
+        sapis = ["frankenphp", *package["packages"]]
+    else:
+        sapis = ["php-cli", "php-fpm"]
+    return [*sapis, *(f"ext-{name}" for name in package["extensions"] + package["shared_extensions"])]
 
 
 def download_arguments(spc, package):
@@ -413,6 +487,13 @@ def withheld_extensions(incompatible, releases):
                 flush=True,
             )
     return withheld
+
+
+def go_download_arguments(spc):
+    # The Go toolchain FrankenPHP builds with, which a build without downloads
+    # must find already there. SPC publishes it only as a binary, from go.dev,
+    # so it cannot join the download of sources.
+    return [str(spc), "download", "go-xcaddy", "--binary-only", "--no-alt", "--retry=2"]
 
 
 def toolchain_download_arguments(spc):
@@ -536,7 +617,8 @@ def check_provenance(package, lock, declared):
         artifact = declared[name]
         expected, mirror = artifact.get(kind), artifact.get(f"{kind}-mirror")
         if kind == "binary":
-            expected = expected.get(platform) if isinstance(expected, dict) else None
+            # A custom binary, such as the Go toolchain, is declared once for every platform.
+            expected = expected.get(platform) if isinstance(expected, dict) else expected
             mirror = mirror.get(platform) if isinstance(mirror, dict) else None
         if expected is None:
             raise ValueError(f"SPC declares no {kind} for {name}")
@@ -570,12 +652,26 @@ def resolved_package(package, sources, withheld):
         ):
             raise ValueError("Invalid or duplicate PHP source fingerprint")
         keys.add(key)
-    return package | {
+    resolved = package | {
         "extensions": [name for name in package["extensions"] if name not in withheld],
         "withheld": withheld,
         "sources": sources,
         "deps": digest({"base": fingerprint(package), "withheld": withheld, "sources": sources}),
     }
+    if package["service"] == "frankenphp":
+        resolved["frankenphp"] = frankenphp_release(package, sources)
+    return resolved
+
+
+def frankenphp_release(package, sources):
+    """The FrankenPHP release SPC downloaded, refused below the floor php.json sets."""
+    found = [row["version"] for row in sources if row["name"] == "frankenphp" and row["kind"] == "source"]
+    release = found[0].removeprefix("v") if len(found) == 1 and isinstance(found[0], str) else None
+    if release is None or version_key(release) is None:
+        raise ValueError("SPC locked no FrankenPHP release")
+    if version_key(release) < version_key(package["frankenphp_minimum"]):
+        raise ValueError(f"FrankenPHP {release} is older than the floor {package['frankenphp_minimum']}")
+    return release
 
 
 def environment(package, *, github_token):
@@ -590,6 +686,9 @@ def environment(package, *, github_token):
         result["SPC_EXTRA_PHP_VARS"] = LINUX_CONFIGURE_VARIABLES
     else:
         result["SPC_DEFAULT_LDFLAGS"] = MACOS_LDFLAGS
+    if package["service"] == "frankenphp":
+        result["SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES"] = FRANKENPHP_XCADDY_MODULES
+        result["SPC_CMD_VAR_FRANKENPHP_GO_TAGS"] = FRANKENPHP_GO_TAGS
     return result
 
 
@@ -672,6 +771,8 @@ def prepare(package, workspace, cache, published=None):
     withheld = withheld_extensions(incompatible, releases)
     built = [name for name in package["extensions"] if name not in withheld]
     spc_download(download_arguments(spc, package | {"extensions": built}), workspace, authenticated)
+    if package["service"] == "frankenphp":
+        spc_download(go_download_arguments(spc), workspace, anonymous)
     if package["os"] == "linux":
         spc_download(toolchain_download_arguments(spc), workspace, anonymous)
     lock = download_lock(workspace / "downloads")
@@ -941,12 +1042,15 @@ def check_pinned_sources(package, sources):
 
 
 def build_arguments(spc, package):
+    if package["service"] == "frankenphp":
+        sapis = ["--build-frankenphp", "--enable-zts", "--with-packages=" + ",".join(package["packages"])]
+    else:
+        sapis = ["--build-cli", "--build-fpm"]
     return [
         str(spc),
         "build:php",
         ",".join(package["extensions"]),
-        "--build-cli",
-        "--build-fpm",
+        *sapis,
         *(
             ["--build-shared=" + ",".join(package["shared_extensions"])]
             if package["shared_extensions"]
@@ -984,8 +1088,13 @@ def build_native(package, workspace, output, cache, *, signing_identity="-", key
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         root = Path(temporary)
-        for old, new in [("php", "php-cli"), ("php-fpm", "php-fpm")]:
+        names = [("frankenphp", "frankenphp")]
+        if package["service"] == "php":
+            names = [("php", "php-cli"), ("php-fpm", "php-fpm")]
+        executables = []
+        for old, new in names:
             shutil.copy2(workspace / "buildroot/bin" / old, root / new)
+            executables.append(root / new)
         modules = sorted((workspace / "buildroot/modules").glob("*.so"))
         if sorted(path.stem for path in modules) != sorted(package["shared_extensions"]):
             raise ValueError("SPC built a different set of shared PHP extensions")
@@ -994,6 +1103,8 @@ def build_native(package, workspace, output, cache, *, signing_identity="-", key
         for source in modules:
             shutil.copy2(source, extensions / source.name)
         shutil.copytree(workspace / "buildroot/license", root / "license")
+        if package["service"] == "frankenphp":
+            go_licenses(workspace, root / "frankenphp", root / "license/go")
         if package["os"] == "linux":
             relocate_elf(root, {}, package["arch"])
         write_json(
@@ -1003,7 +1114,7 @@ def build_native(package, workspace, output, cache, *, signing_identity="-", key
         if package["os"] == "darwin":
             sign_macho(root, signing_identity, keychain)
             entitlements = Path(__file__).parent.parent / "entitlements-php.plist"
-            for binary in [root / "php-cli", root / "php-fpm"]:
+            for binary in executables:
                 arguments = [
                     "codesign",
                     "--force",
@@ -1025,6 +1136,96 @@ def build_native(package, workspace, output, cache, *, signing_identity="-", key
         archive = output / package["filename"]
         create_archive(root, archive, ".")
     return finish_archive(package, archive) | {"corresponding_sources": sources}
+
+
+def go_escaped(text):
+    """A module path or version with its upper case letters escaped as Go escapes them."""
+    return re.sub(r"[A-Z]", lambda match: "!" + match[0].lower(), text)
+
+
+def go_module_directory(cache, path, version):
+    """Where Go's module cache keeps a module."""
+    return cache / f"{go_escaped(path)}@{go_escaped(version)}"
+
+
+def go_source(path, version):
+    """Where the exact source of a module, or of Go itself, can be downloaded."""
+    if path == "go":
+        return f"https://go.dev/dl/{version}.src.tar.gz"
+    return f"https://proxy.golang.org/{go_escaped(path)}/@v/{go_escaped(version)}.zip"
+
+
+def go_modules(report):
+    """The modules `go version -m` names, each as the path and version Go built from.
+
+    A module replaced by a local directory is FrankenPHP's own source, whose
+    license SPC already dumps, and is left out.
+    """
+    modules, current = [], None
+    for line in report.splitlines():
+        fields = line.strip().split("\t")
+        if fields[0] == "dep" and len(fields) >= 3:
+            current = (fields[1], fields[2])
+            modules.append(current)
+        elif fields[0] == "=>" and current is not None:
+            modules.remove(current)
+            if len(fields) >= 3 and not fields[1].startswith(("/", ".")):
+                modules.append((fields[1], fields[2]))
+            current = None
+        else:
+            current = None
+    if not modules:
+        raise ValueError("Go names no module in the FrankenPHP binary")
+    return sorted(set(modules))
+
+
+def go_licenses(workspace, binary, destination):
+    """Copy the license texts of Go and of every module linked into the binary.
+
+    The modules are read from the binary itself, and their texts from the module
+    cache xcaddy filled during the build. A module without a license text, or
+    under a GNU license, is refused. `SOURCES.txt` names where the exact source
+    of each one can be downloaded, which the MPL asks of a binary.
+    """
+    roots = list(Path(workspace).glob("pkgroot/*/go-xcaddy"))
+    if len(roots) != 1:
+        raise ValueError("SPC installed no single Go toolchain")
+    goroot = roots[0]
+    env = os.environ | {"GOTOOLCHAIN": "local", "GOENV": "off", "GOROOT": str(goroot)}
+    report = run([goroot / "bin/go", "version", "-m", binary], env=env)
+    match = re.match(r"[^\n]*: (go[0-9][0-9A-Za-z.+-]*)\n", report)
+    if not match:
+        raise ValueError("Go names no toolchain in the FrankenPHP binary")
+    entries = [("go", match[1], goroot)]
+    cache = goroot / "go/pkg/mod"
+    entries += [
+        (path, version, go_module_directory(cache, path, version)) for path, version in go_modules(report)
+    ]
+    for path, version, directory in entries:
+        files = (
+            sorted(
+                item
+                for item in directory.iterdir()
+                if item.is_file() and GO_LICENSE_FILE.fullmatch(item.name)
+            )
+            if directory.is_dir()
+            else []
+        )
+        if not files:
+            raise ValueError(f"Go module {path}@{version} carries no license text")
+        target = destination / f"{path}@{version}"
+        target.mkdir(parents=True)
+        for file in files:
+            text = file.read_text(errors="replace")
+            if GO_GNU_LICENSE.search(text):
+                raise ValueError(
+                    f"Go module {path}@{version} is under a GNU license, which FrankenPHP cannot carry"
+                )
+            shutil.copyfile(file, target / file.name)
+    (destination / "SOURCES.txt").write_text(
+        "".join(f"{path}@{version} {go_source(path, version)}\n" for path, version, _ in entries)
+    )
+    return [f"{path}@{version}" for path, version, _ in entries]
 
 
 def finish_archive(package, archive):
@@ -1079,6 +1280,7 @@ def build_windows(package, output, cache):
 
 
 def validate_php_receipt(base, receipt, *, verified=True):
+    """Check a receipt of PHP or FrankenPHP against its plan, resolved as it was prepared."""
     expected = base
     if base["engine"] == "spc":
         expected = resolved_package(base, receipt.get("sources"), receipt.get("withheld"))

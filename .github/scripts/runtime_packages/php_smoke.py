@@ -5,6 +5,7 @@ import os
 import shutil
 import socket
 import struct
+from urllib.request import urlopen
 
 from native_packages.smoke import free_port, require
 
@@ -128,7 +129,8 @@ def baseline_cpu(package):
     return [emulator, "-cpu", model]
 
 
-def php(harness, package):
+def php_options(harness, package):
+    """The CLI options that load a package's extensions, and the extensions they load."""
     windows = package["os"] == "windows"
     extension_dir = harness.root / ("ext" if windows else "extensions")
     options = ["-n", "-d", ini_option("extension_dir", extension_dir), "-d", "display_errors=stderr"]
@@ -143,7 +145,11 @@ def php(harness, package):
     zend_extensions = [name for name in ["xdebug"] if name in package]
     for extension in zend_extensions:
         options += ["-d", f"zend_extension={extension}"]
-    cli = harness.root / ("php-cli.exe" if windows else "php-cli")
+    return options, extensions + zend_extensions
+
+
+def probe_script(harness):
+    """Write a script that exercises the build and prints what it found."""
     probe = harness.scratch / "probe.php"
     probe.write_text(
         """<?php
@@ -167,7 +173,12 @@ echo json_encode([
 ], JSON_THROW_ON_ERROR);
 """
     )
-    expected = required_extensions(extensions + zend_extensions)
+    return probe
+
+
+def probe_check(package, loaded):
+    """The check of what the probe printed, which returns the modules PHP loaded."""
+    expected = required_extensions(loaded)
 
     def check(result):
         require(result["version"] == package["version"], "PHP runtime version differs from the plan")
@@ -182,8 +193,19 @@ echo json_encode([
         for extension in ["xdebug", "redis"]:
             if extension in package:
                 require(result[extension] == package[extension], f"Wrong {extension} version")
+        return sorted(result["extensions"])
 
-    check(json.loads(harness.command([cli, *options, probe])))
+    return check
+
+
+def php(harness, package):
+    """Qualify PHP's CLI and FPM, or CGI on Windows, and return the modules the CLI loads."""
+    windows = package["os"] == "windows"
+    options, loaded = php_options(harness, package)
+    probe = probe_script(harness)
+    check = probe_check(package, loaded)
+    cli = harness.root / ("php-cli.exe" if windows else "php-cli")
+    modules = check(json.loads(harness.command([cli, *options, probe])))
     if emulation := baseline_cpu(package):
         check(json.loads(harness.command([*emulation, cli, *options, probe])))
         harness.command([*emulation, harness.root / "php-fpm", *options, "-v"])
@@ -202,3 +224,108 @@ echo json_encode([
         result = wait_ready(process, lambda: fastcgi_request(port, probe))
         check(result)
         harness.stop(process)
+    return modules
+
+
+# A worker that counts the requests it served, which only one long-lived
+# process answering every request can do.
+WORKER = """<?php
+$served = 0;
+$handler = static function () use (&$served): void {
+    $served++;
+    header('Content-Type: text/plain');
+    echo $served;
+};
+while (frankenphp_handle_request($handler)) {
+    gc_collect_cycles();
+}
+"""
+
+# The module FrankenPHP adds to the PHP it embeds when it runs a script.
+FRANKENPHP_MODULES = {"frankenphp-cli"}
+
+
+def frankenphp_environment(harness, package):
+    """The environment that has FrankenPHP's PHP read only a qualification php.ini.
+
+    Before PHP 8.6, `frankenphp php-cli` takes a script or `-r` and nothing
+    else, so the options a CLI takes on its command line go to an ini file
+    named by PHPRC, and an empty PHP_INI_SCAN_DIR keeps any other one out.
+    """
+    options, loaded = php_options(harness, package)
+    settings = [value for flag, value in zip(options[1::2], options[2::2], strict=True) if flag == "-d"]
+    require(options[0] == "-n" and len(settings) * 2 == len(options) - 1, "Unexpected PHP options")
+    directory = harness.scratch / "frankenphp-ini"
+    directory.mkdir()
+    (directory / "php.ini").write_text("".join(f"{setting}\n" for setting in settings))
+    environment = {
+        "PHPRC": str(directory),
+        "PHP_INI_SCAN_DIR": "",
+        "XDG_CONFIG_HOME": str(harness.scratch / "config"),
+        "XDG_DATA_HOME": str(harness.scratch / "data"),
+    }
+    return environment, loaded
+
+
+def octane_release(build_info):
+    """The FrankenPHP release Laravel Octane reads from `frankenphp build-info`.
+
+    Octane 2 takes the first line that starts with `dep` and names
+    github.com/dunglas/frankenphp, and keeps what follows its last `v`. Below
+    its floor it offers to download another FrankenPHP into the project,
+    which Fadogen's own binary exists to avoid. SPC builds FrankenPHP from a
+    local source tree, so only the release its Caddy module requires names it.
+    """
+    for line in build_info.splitlines():
+        if line.startswith("dep") and "github.com/dunglas/frankenphp" in line:
+            return line.strip().rpartition("v")[2]
+    return None
+
+
+def frankenphp(harness, package):
+    """Qualify FrankenPHP: its release, its PHP, its extensions and a worker.
+
+    Returns the modules its PHP loads, FrankenPHP's own left out, which
+    publication compares with those of the PHP package of the same branch and
+    target.
+    """
+    binary = harness.root / "frankenphp"
+    environment, loaded = frankenphp_environment(harness, package)
+    require(
+        f"FrankenPHP v{package['frankenphp']} PHP {package['version']} Caddy"
+        in harness.command([binary, "version"], env=environment),
+        "FrankenPHP reports another release or another PHP",
+    )
+    require(
+        octane_release(harness.command([binary, "build-info"], env=environment)) == package["frankenphp"],
+        "Octane would read another FrankenPHP release from build-info",
+    )
+    require(
+        harness.command([binary, "php-cli", "-r", "echo PHP_VERSION, ' ', PHP_ZTS;"], env=environment)
+        == f"{package['version']} 1",
+        "FrankenPHP's PHP is another version or is not thread safe",
+    )
+    probe = probe_script(harness)
+    check = probe_check(package, loaded)
+    modules = check(json.loads(harness.command([binary, "php-cli", probe], env=environment)))
+    if emulation := baseline_cpu(package):
+        check(json.loads(harness.command([*emulation, binary, "php-cli", probe], env=environment)))
+    site = harness.scratch / "worker-site"
+    site.mkdir()
+    worker = site / "index.php"
+    worker.write_text(WORKER)
+    port = free_port()
+    # One worker thread, so that both requests reach the same worker.
+    process = harness.start(
+        [binary, "php-server", "--listen", f"127.0.0.1:{port}", "--root", site, "--worker", f"{worker},1"],
+        env=environment,
+    )
+
+    def served():
+        with urlopen(f"http://127.0.0.1:{port}/", timeout=10) as response:
+            return response.read().decode()
+
+    require(wait_ready(process, served) == "1", "The worker did not answer its first request")
+    require(served() == "2", "The worker did not keep its state across requests")
+    harness.stop(process)
+    return [name for name in modules if name not in FRANKENPHP_MODULES]
