@@ -119,7 +119,6 @@
     "brotli": "brotli",
     "bzip2": "bzip2",
     "curl": "curl",
-    "frankenphp": "frankenphp",
     "freetype": "freetype",
     "gmp": "gmp",
     "icu": "icu4c@79",

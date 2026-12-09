@@ -137,9 +137,10 @@ concurrency group, described with the
   `metadata-frankenphp-<os>-<arch>.json`, keyed by branch like PHP's. SPC resolves
   FrankenPHP's release like any other source. Preparation refuses one older than
   `minimum` in `php.json`, 1.13.2, the floor of Octane 2, and the record names the
-  release under `frankenphp`. Its Homebrew mapping reports a newer release through
-  the stale-dependency issues, since a FrankenPHP release alone changes nothing the
-  plan fingerprints. Go is a build tool, which SPC downloads from go.dev as its
+  release under `frankenphp`. SPC downloads FrankenPHP's newest stable release, which
+  enters the prepared sources: a new release changes the package's fingerprint, and
+  the next scheduled run builds it. Homebrew's core has no FrankenPHP formula, so
+  `homebrew` maps none and the stale-dependency report leaves it out. Go is a build tool, which SPC downloads from go.dev as its
   `go-xcaddy` tool, but the binary links Go's runtime and every module Caddy and
   FrankenPHP need. The package therefore ships, under `license/go/`, Go's license
   and the license texts of each module `go version -m` reads from the binary,
