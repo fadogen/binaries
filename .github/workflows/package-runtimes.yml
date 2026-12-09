@@ -147,9 +147,11 @@ jobs:
       - name: Install QEMU user emulation
         if: matrix.os == 'linux' && matrix.engine == 'spc'
         run: sudo apt-get install -y --no-install-recommends qemu-user
+      # A failed source site is tried again after one, three and ten minutes,
+      # fourteen minutes of waits on top of the downloads themselves.
       - name: Resolve PHP build inputs and skip unchanged compilations
         id: prepare
-        timeout-minutes: 15
+        timeout-minutes: 30
         env:
           PACKAGE_ID: ${{ matrix.id }}
           GH_TOKEN: ${{ github.token }}
