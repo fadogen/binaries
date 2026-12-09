@@ -64,8 +64,10 @@ concurrency group, described with the
   and the lock check rejects a mirror, a prebuilt library or a local tree even if a
   later SPC falls back to one implicitly, as 2.x did when it served libiconv 1.19
   for 1.19.1 while ftp.gnu.org was unreachable. When a site fails, the download
-  runs again after one minute, then after three, since ftp.gnu.org refuses
-  connections for minutes at a time. A site still unreachable fails the preparation
+  runs again after one minute, then after three, then after ten, since ftp.gnu.org
+  refuses connections for minutes at a time and download.osgeo.org and
+  www.openldap.org have answered error pages for longer than four minutes. A site
+  still unreachable fails the preparation
   step, the target keeps its published package, and the next run retries.
   Compilation then reads only the snapshot.
   No locked version may move backwards. Preparation compares each artifact with the

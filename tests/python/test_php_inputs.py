@@ -321,9 +321,10 @@ class DownloadRetryTests(unittest.TestCase):
     def test_a_failed_download_site_is_tried_again_after_a_wait(self):
         self.assertEqual(self.attempt([0]), [])
         self.assertEqual(self.attempt([75, 75, 0]), [60, 180])
+        self.assertEqual(self.attempt([75, 75, 75, 0]), [60, 180, 600])
 
     def test_other_failures_and_a_site_still_down_fail_the_preparation(self):
-        for codes in ([75, 75, 75], [1]):
+        for codes in ([75, 75, 75, 75], [1]):
             with self.subTest(codes=codes), self.assertRaises(subprocess.CalledProcessError):
                 self.attempt(codes)
 

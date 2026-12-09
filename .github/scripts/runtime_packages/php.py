@@ -347,10 +347,12 @@ def download_arguments(spc, package):
 
 
 # SPC exits with this code when a download site fails, after curl's own retries.
-# ftp.gnu.org refuses connections for minutes at a time, so a failed download
-# waits and runs again before the target gives up.
+# ftp.gnu.org refuses connections for minutes at a time, and download.osgeo.org
+# and www.openldap.org answered error pages for more than four minutes, so a
+# failed download waits and runs again for about fifteen minutes before the
+# target gives up. SPC keeps what it already downloaded.
 DOWNLOAD_ERROR = 75
-DOWNLOAD_WAITS = (60, 180)
+DOWNLOAD_WAITS = (60, 180, 600)
 
 
 def spc_download(arguments, workspace, env, *, sleep=time.sleep):
