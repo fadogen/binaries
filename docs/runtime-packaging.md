@@ -42,8 +42,22 @@ concurrency group, described with the
   with `comment`. The builder writes `THIRD_PARTY.md` beside `LICENSE`, the
   repositories of the target's platform only, and qualification checks it lists
   libraries. The notices are those each repository ships: a component it vendors
-  without listing in its own license files is not covered, nor are the
-  third-party files inside the Typesense tree itself.
+  without listing in its own license files is not covered.
+- The Typesense server also compiles third-party code kept in its own tree. The
+  plan reads the tag's `BUILD` from the same archive and follows the
+  `typesense-server` target through its local targets, every branch of a
+  `select` included, to the files it compiles. The `tree` section of
+  `typesense-notices.json` lists each third-party component with its files, its
+  SPDX license and where its text lives: comments of the file, by position, a
+  license file of the upstream project at a commit, or a notice it writes, such
+  as the attribution of Stack Exchange answers under CC BY-SA. A component with no
+  known license records the gap instead. Files whose comments cite another
+  project without copying from it are listed as Typesense's own, with the reason.
+  Every listed file pins its credits, the comment lines naming a copyright, a
+  license, an author, a URL or another origin: a compiled file with credits the
+  section does not list, changed credits or a listed file the server no longer
+  compiles fails the plan until reviewed. `THIRD_PARTY.md` reproduces each
+  distinct text after the libraries.
 - vp, the vite-plus command, comes from the platform package npm publishes for
   each target, `@voidzero-dev/vite-plus-cli-<platform>`, at the version npm tags
   `latest` for `vite-plus`. The plan refuses a version that is not X.Y.Z, a

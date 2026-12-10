@@ -17,6 +17,8 @@ import textwrap
 import zipfile
 from pathlib import Path, PurePosixPath
 
+from .tree_notices import render_tree
+
 CONFIG = Path(__file__).resolve().parents[2] / "config/typesense-notices.json"
 
 GIT_RULES = {"git_repository", "new_git_repository"}
@@ -235,8 +237,11 @@ def render(rows, title, target):
     return "\n".join(lines) + "\n"
 
 
-def generate(notices, fetch, title, target, destination):
-    """Writes the library notice of one Typesense build, `fetch` returning the path of a planned source."""
+def generate(notices, tree, fetch, title, target, destination):
+    """Writes the notice of one Typesense build, `fetch` returning the path of a planned source.
+
+    It names the libraries the build links, then the third-party files of its own tree.
+    """
     rows = []
     for row in notices:
         texts = []
@@ -251,4 +256,4 @@ def generate(notices, fetch, title, target, destination):
             for file in row["files"]:
                 texts.append((file["path"], license_text(Path(fetch(file)).read_bytes(), file)))
         rows.append((row, texts))
-    Path(destination).write_text(render(rows, title, target))
+    Path(destination).write_text(render(rows, title, target) + render_tree(tree, fetch, title))

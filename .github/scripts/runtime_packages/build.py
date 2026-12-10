@@ -103,6 +103,7 @@ def assemble_runtime(package, root, cache, *, signing_identity="-", keychain=Non
         shutil.copyfile(Downloader(cache).fetch(notices[0]["url"], notices[0]["sha256"]), root / "LICENSE")
         generate_library_notice(
             package["notices"],
+            package["tree_notices"],
             lambda planned: Downloader(cache).fetch(planned["url"], planned["sha256"]),
             f"Typesense {package['version']}",
             f"{package['os']}-{package['arch']}",

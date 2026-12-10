@@ -25,6 +25,7 @@ from .sources import (
     vp_platform_package,
     vp_release,
 )
+from .tree_notices import plan_tree_notices
 
 
 def packager_digest():
@@ -33,7 +34,7 @@ def packager_digest():
             "native": native_packager_digest(),
             "runtime": {
                 name: file_digest(Path(__file__).parent / name)
-                for name in ["bazel.py", "build.py", "crates.py"]
+                for name in ["bazel.py", "build.py", "crates.py", "tree_notices.py"]
             },
             "crate-notices": file_digest(CRATE_NOTICES),
             "library-notices": file_digest(LIBRARY_NOTICES),
@@ -181,11 +182,14 @@ def plan(config, cache, *, tools=None):
                         tool, licenses[tool], cache, tag=release["tag_name"]
                     )
                     [tree] = declared[release["tag_name"]]
-                    notices[release["tag_name"]] = plan_notices(
-                        workspace_of(cache.content(tree)), library_configuration(), cache
+                    notices[release["tag_name"]] = (
+                        plan_notices(workspace_of(cache.content(tree)), library_configuration(), cache),
+                        plan_tree_notices(tree, cache.content(tree), library_configuration(), cache),
                     )
+                libraries, files = notices[release["tag_name"]]
                 package["corresponding_sources"] = declared[release["tag_name"]]
-                package["notices"] = for_target(notices[release["tag_name"]], target["os"])
+                package["notices"] = for_target(libraries, target["os"])
+                package["tree_notices"] = files
             else:
                 repository = config["reverb_repository"]
                 commit = get_json(f"https://api.github.com/repos/{repository}/commits/main")["sha"]
