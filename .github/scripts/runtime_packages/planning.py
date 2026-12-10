@@ -10,6 +10,9 @@ from native_packages.copyleft import HomebrewSources, copyleft, source
 from native_packages.homebrew import FormulaAPI, version_key
 from native_packages.planning import archive_name, fingerprint, identity
 
+from .bazel import CONFIG as LIBRARY_NOTICES
+from .bazel import configuration as library_configuration
+from .bazel import for_target, plan_notices, workspace_of
 from .crates import CONFIG as CRATE_NOTICES
 from .sources import (
     SourceCache,
@@ -29,9 +32,11 @@ def packager_digest():
         {
             "native": native_packager_digest(),
             "runtime": {
-                name: file_digest(Path(__file__).parent / name) for name in ["build.py", "crates.py"]
+                name: file_digest(Path(__file__).parent / name)
+                for name in ["bazel.py", "build.py", "crates.py"]
             },
             "crate-notices": file_digest(CRATE_NOTICES),
+            "library-notices": file_digest(LIBRARY_NOTICES),
         }
     )
 
@@ -104,7 +109,7 @@ def plan(config, cache, *, tools=None):
     for tool in config["tools"]:
         if tool not in {"garage", "sshpass"} and not isinstance(licenses.get(tool), str):
             raise ValueError(f"No license declared for {tool} in the runtime configuration")
-    packages, declared = [], {}
+    packages, declared, notices = [], {}, {}
     for tool in tools:
         crates = None
         universal = tool in {"composer", "reverb"}
@@ -169,12 +174,18 @@ def plan(config, cache, *, tools=None):
                         {"name": "license", **cache.source(notice)},
                     ],
                 )
-                # A GitHub archive is downloaded again on every hash, so each release is hashed once.
+                # A GitHub archive is downloaded again on every hash, so each release is hashed once,
+                # and the libraries its WORKSPACE declares are read from that same archive.
                 if release["tag_name"] not in declared:
                     declared[release["tag_name"]] = declared_sources(
                         tool, licenses[tool], cache, tag=release["tag_name"]
                     )
+                    [tree] = declared[release["tag_name"]]
+                    notices[release["tag_name"]] = plan_notices(
+                        workspace_of(cache.content(tree)), library_configuration(), cache
+                    )
                 package["corresponding_sources"] = declared[release["tag_name"]]
+                package["notices"] = for_target(notices[release["tag_name"]], target["os"])
             else:
                 repository = config["reverb_repository"]
                 commit = get_json(f"https://api.github.com/repos/{repository}/commits/main")["sha"]

@@ -17,6 +17,7 @@ from native_packages.layout import relative_link
 from native_packages.planning import archive_name
 from native_packages.relocate import relocate_elf, relocate_macho, sign_macho
 
+from .bazel import generate as generate_library_notice
 from .crates import NOTICE, generate
 from .planning import packager_digest
 
@@ -100,6 +101,13 @@ def assemble_runtime(package, root, cache, *, signing_identity="-", keychain=Non
         if len(notices) != 1:
             raise ValueError("Typesense plan must carry exactly one license text")
         shutil.copyfile(Downloader(cache).fetch(notices[0]["url"], notices[0]["sha256"]), root / "LICENSE")
+        generate_library_notice(
+            package["notices"],
+            lambda planned: Downloader(cache).fetch(planned["url"], planned["sha256"]),
+            f"Typesense {package['version']}",
+            f"{package['os']}-{package['arch']}",
+            root / NOTICE,
+        )
         if package["os"] == "darwin":
             relocate_macho(root, {})
             sign_macho(root, signing_identity, keychain)
