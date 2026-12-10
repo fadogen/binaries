@@ -174,7 +174,12 @@ def main():
     if args.command == "prepare":
         if package["engine"] == "spc":
             published = previous_record(package, document["catalogues"]).get("sources")
-            prepared = prepare(package, args.workspace, args.cache, published)
+            # A source whose site stays down can also come from the other compiled
+            # service on the same branch and target, which links the same libraries:
+            # a FrankenPHP never published has no record of its own.
+            other = next(iter(COMPILED - {package["service"]}))
+            sibling = previous_record(package | {"service": other}, document["catalogues"]).get("sources")
+            prepared = prepare(package, args.workspace, args.cache, published, sibling)
             write_json(inputs, prepared)
             changed = selected_packages([prepared], document["catalogues"], force=document["force"])
             output("should-build", str(bool(changed)).lower())
