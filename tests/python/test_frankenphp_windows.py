@@ -20,6 +20,7 @@ from runtime_packages.php import (
     archive_symbols,
     build_windows,
     declare_call_stack_intrinsic,
+    declare_vectorcall_for_clang,
     frankenphp_go_build,
     frankenphp_go_environment,
     leave_tls_cache_to_embed,
@@ -325,6 +326,27 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "zend_portability"):
                 declare_call_stack_intrinsic(temporary)
 
+    def test_clang_calls_the_fastcall_functions_of_php_8_3_under_vectorcall_as_php_8_4_does(self):
+        php83 = (
+            "#if defined(__GNUC__) && ZEND_GCC_VERSION >= 3004 && defined(__i386__)\r\n"
+            "# define ZEND_FASTCALL __attribute__((fastcall))\r\n"
+            "#elif defined(_MSC_VER) && defined(_M_IX86) && _MSC_VER == 1700\r\n# define ZEND_FASTCALL __fastcall\r\n"
+            "#elif defined(_MSC_VER) && _MSC_VER >= 1800 && !defined(__clang__)\r\n"
+            "# define ZEND_FASTCALL __vectorcall\r\n#else\r\n# define ZEND_FASTCALL\r\n#endif\r\n"
+        )
+        php84 = php83.replace(" && !defined(__clang__)", "")
+        with tempfile.TemporaryDirectory() as temporary:
+            header = Path(temporary, "include/Zend/zend_portability.h")
+            header.parent.mkdir(parents=True)
+            header.write_bytes(php83.encode())
+            declare_vectorcall_for_clang(temporary)
+            self.assertEqual(header.read_bytes().decode(), php84)
+            declare_vectorcall_for_clang(temporary)
+            self.assertEqual(header.read_bytes().decode(), php84)
+            header.write_bytes((php83 + php83).encode())
+            with self.assertRaisesRegex(ValueError, "more than once"):
+                declare_vectorcall_for_clang(temporary)
+
     def test_the_symbol_table_of_a_static_library_names_what_its_members_define(self):
         with tempfile.TemporaryDirectory() as temporary:
             library = Path(temporary, "php8embed.lib")
@@ -484,6 +506,9 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
                         {
                             "php-8.4.28-devel-vs17-x64/include/main/php.h": b"",
                             "php-8.4.28-devel-vs17-x64/include/Zend/zend_call_stack.h": b"#include <intrin.h>\n",
+                            "php-8.4.28-devel-vs17-x64/include/Zend/zend_portability.h": (
+                                b"#elif defined(_MSC_VER) && _MSC_VER >= 1800\n# define ZEND_FASTCALL __vectorcall\n"
+                            ),
                         }
                     ),
                 ),

@@ -1711,6 +1711,28 @@ def leave_tls_cache_to_embed(source, library):
         path.write_bytes(text.encode())
 
 
+# The condition under which PHP 8.3 makes ZEND_FASTCALL __vectorcall, with clang left out.
+CLANG_LEFT_OUT_OF_VECTORCALL = "#elif defined(_MSC_VER) && _MSC_VER >= 1800 && !defined(__clang__)"
+
+
+def declare_vectorcall_for_clang(devel):
+    """Give clang the __vectorcall of ZEND_FASTCALL, as zend_portability.h does from PHP 8.4.
+
+    php8ts.dll, built by MSVC, exports each ZEND_FASTCALL function under
+    __vectorcall and its decorated name, `zend_hash_destroy@@8` for one. PHP
+    8.3's header leaves clang out of that convention, so the code clang
+    compiles against it would call them under another one and link to none.
+    """
+    header = Path(devel) / "include/Zend/zend_portability.h"
+    text = header.read_bytes().decode()
+    count = text.count(CLANG_LEFT_OUT_OF_VECTORCALL)
+    if count > 1:
+        raise ValueError("zend_portability.h defines ZEND_FASTCALL for MSVC more than once")
+    if count:
+        fastcall = CLANG_LEFT_OUT_OF_VECTORCALL.removesuffix(" && !defined(__clang__)")
+        header.write_bytes(text.replace(CLANG_LEFT_OUT_OF_VECTORCALL, fastcall).encode())
+
+
 def strip_cli_objects(llvm, library):
     """Remove the objects of PHP's CLI SAPI from a copy of php8embed.lib."""
     members = run([llvm / "llvm-ar.exe", "t", library]).splitlines()
@@ -1801,6 +1823,7 @@ def build_windows_frankenphp(package, workspace, output, cache):
     }
     devel = single_directory(extract_windows_zip(sources["php-devel"], work / "devel"))
     declare_call_stack_intrinsic(devel)
+    declare_vectorcall_for_clang(devel)
     with tarfile.open(sources["frankenphp"]) as compressed:
         compressed.extractall(work / "source", filter="data")
     source = single_directory(work / "source")

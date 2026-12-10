@@ -208,7 +208,9 @@ concurrency group, described with the
   baseline of FrankenPHP's `vcpkg.json`, with the pkgconf cgo asks for Brotli's
   flags from the same vcpkg, and clang and lld of Visual Studio. PHP 8.3's
   `zend_call_stack.h` gets the `intrin.h` include PHP 8.4 added, as clang refuses
-  the intrinsic it calls undeclared. The objects of the CLI SAPI leave a copy of `php8embed.lib`,
+  the intrinsic it calls undeclared, and its `zend_portability.h` gives clang the
+  `__vectorcall` of `ZEND_FASTCALL`, as 8.4's does, the convention under which
+  `php8ts.dll` exports those functions. The objects of the CLI SAPI leave a copy of `php8embed.lib`,
   which Visual Studio 2026 packs ship as bitcode lld cannot read. When the symbol
   table of what remains still names PHP's thread-local cache pointer, which
   `php_embed.obj` defines before PHP 8.6, the definition FrankenPHP adds for 8.6
