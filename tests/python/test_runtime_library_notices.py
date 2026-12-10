@@ -18,6 +18,7 @@ from runtime_packages.bazel import (
     for_target,
     generate,
     license_files,
+    mirrored_sources,
     plan_notices,
     workspace_of,
     workspace_repositories,
@@ -252,6 +253,27 @@ class LibraryNoticeTests(unittest.TestCase):
         archive.write_bytes(tar_gz({"typesense-30.2/BUILD": ""}))
         with self.assertRaisesRegex(ValueError, "no single WORKSPACE"):
             workspace_of(archive)
+
+    def test_each_copyleft_library_has_its_source_mirrored(self):
+        notices, cache = self.plan()
+        kakasi = {
+            "name": "kakasi",
+            "license": "GPL-2.0-or-later AND MIT",
+            "os": None,
+            "source": "https://github.com/typesense/kakasi",
+            "revision": "3" * 40,
+            "files": [],
+        }
+        self.objects[f"https://github.com/typesense/kakasi/archive/{'3' * 40}.tar.gz"] = b"kakasi tree"
+        sources = mirrored_sources([*notices, kakasi], cache)
+        self.assertEqual(sorted(sources), ["elfutils", "kakasi"])
+        self.assertEqual(sources["elfutils"]["upstream"], "https://dl.test/elfutils-0.191.zip")
+        self.assertEqual(sources["elfutils"]["sha256"], hashlib.sha256(self.elfutils).hexdigest())
+        self.assertEqual(
+            sources["kakasi"]["upstream"], f"https://github.com/typesense/kakasi/archive/{'3' * 40}.tar.gz"
+        )
+        self.assertEqual(sources["kakasi"]["file"], f"kakasi-{'3' * 40}.tar.gz")
+        self.assertEqual(sources["kakasi"]["sha256"], hashlib.sha256(b"kakasi tree").hexdigest())
 
     def test_the_cache_keeps_the_sources_of_the_planned_notices(self):
         notices, _ = self.plan()
