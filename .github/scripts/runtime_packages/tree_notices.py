@@ -190,7 +190,8 @@ def valid_indexes(indexes):
 def plan_tree_notices(tree, archive, config, cache):
     """The third-party components of the server's tree with the sources of their license texts.
 
-    `tree` is the planned source archive of the release tag, `archive` its local path.
+    `tree` is the corresponding source of the release tag, its archive mirrored from
+    `upstream`, and `archive` the local path of that archive.
     """
     settings = config["tree"]
     prefix, texts = tree_files(archive, settings["target"])
@@ -242,7 +243,10 @@ def plan_tree_notices(tree, archive, config, cache):
         else:
             raise ValueError(f"Invalid license text of {component['name']} in the Typesense tree notice")
         rows.append(row)
-    return {"archive": {key: tree[key] for key in ["url", "sha256"]} | {"prefix": prefix}, "components": rows}
+    return {
+        "archive": {"url": tree["upstream"], "sha256": tree["sha256"], "prefix": prefix},
+        "components": rows,
+    }
 
 
 def member_text(archive, prefix, path):

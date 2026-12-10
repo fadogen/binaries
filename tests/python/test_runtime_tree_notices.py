@@ -252,7 +252,13 @@ class TreeNoticeTests(unittest.TestCase):
     def plan(self, config=None):
         archive = self.directory / "typesense.tar.gz"
         archive.write_bytes(tar_gz(self.files))
-        tree = {"url": "https://github.com/typesense/typesense/archive/v30.2.tar.gz", "sha256": "f" * 64}
+        # The corresponding source of the tag, as the plan of the runtime declares it.
+        tree = {
+            "name": "typesense",
+            "file": "typesense-30.2.tar.gz",
+            "upstream": "https://github.com/typesense/typesense/archive/v30.2.tar.gz",
+            "sha256": "f" * 64,
+        }
         cache = Cache(self.directory, {UPSTREAM: b"This is free and unencumbered software.\n"})
         return plan_tree_notices(tree, archive, config or self.config(), cache), archive, cache
 
