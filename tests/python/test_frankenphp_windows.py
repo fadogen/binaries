@@ -18,6 +18,7 @@ from runtime_packages.php import (
     EMBED_CLI_OBJECT,
     FRANKENPHP_WINDOWS_TAGS,
     build_windows,
+    declare_call_stack_intrinsic,
     frankenphp_go_build,
     frankenphp_go_environment,
     php_packager_digest,
@@ -284,6 +285,29 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
         ):
             visual_studio_llvm()
 
+    def test_the_call_stack_header_of_php_8_3_gets_the_intrinsics_php_8_4_includes(self):
+        php83 = (
+            '#ifndef ZEND_CALL_STACK_H\r\n#include "zend.h"\r\n#include "zend_portability.h"\r\n'
+            "#ifdef __APPLE__\r\n# include <pthread.h>\r\n#endif\r\n"
+            "static inline void *zend_call_stack_position(void) {\r\n"
+            "\treturn _AddressOfReturnAddress();\r\n}\r\n"
+        )
+        php84 = php83.replace(
+            '"zend_portability.h"\r\n',
+            '"zend_portability.h"\r\n#ifdef _MSC_VER\r\n# include <intrin.h>\r\n#endif\r\n',
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            header = Path(temporary, "include/Zend/zend_call_stack.h")
+            header.parent.mkdir(parents=True)
+            header.write_bytes(php83.encode())
+            declare_call_stack_intrinsic(temporary)
+            self.assertEqual(header.read_bytes().decode(), php84)
+            declare_call_stack_intrinsic(temporary)
+            self.assertEqual(header.read_bytes().decode(), php84)
+            header.write_bytes(php83.replace('#include "zend_portability.h"', "").encode())
+            with self.assertRaisesRegex(ValueError, "zend_portability"):
+                declare_call_stack_intrinsic(temporary)
+
     def test_only_the_objects_of_the_cli_sapi_leave_the_embed_library(self):
         for member in [r"x64\Release_TS\sapi\cli\php_cli.obj", r"D:\b\sapi\cli\ps_title.obj"]:
             self.assertTrue(EMBED_CLI_OBJECT.fullmatch(member), member)
@@ -312,7 +336,8 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
         # cgo asks this pkgconf, never the runner's, for the flags of Brotli.
         self.assertEqual(env["PKG_CONFIG"], str(Path("D:/w/pkgconf.exe")))
         cflags = env["CGO_CFLAGS"].split()
-        self.assertEqual(cflags[:2], ["-include", "intrin.h"])
+        # cgo also preprocesses the assembly of Go's runtime with these flags.
+        self.assertNotIn("-include", cflags)
         self.assertIn("-DFRANKENPHP_VERSION=1.14.1", cflags)
         for directory in ["include/", "include/main", "include/TSRM", "include/Zend", "include/ext"]:
             self.assertIn(f"-ID:/w/devel/{directory}".rstrip("/"), [flag.rstrip("/") for flag in cflags])
@@ -401,7 +426,15 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
             }
             checksums = {
                 "php": cached("php", zipped(php)),
-                "php-devel": cached("devel", zipped({"php-8.4.28-devel-vs17-x64/include/main/php.h": b""})),
+                "php-devel": cached(
+                    "devel",
+                    zipped(
+                        {
+                            "php-8.4.28-devel-vs17-x64/include/main/php.h": b"",
+                            "php-8.4.28-devel-vs17-x64/include/Zend/zend_call_stack.h": b"#include <intrin.h>\n",
+                        }
+                    ),
+                ),
                 "xdebug": cached("xdebug", b"xdebug ts"),
                 "redis": cached("redis", zipped({"php_redis.dll": b"redis ts"})),
                 "frankenphp": cached(

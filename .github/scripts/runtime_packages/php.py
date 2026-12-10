@@ -1656,6 +1656,29 @@ def vcpkg_libraries(source, root):
     return root / "installed/x64-windows", ports, root / "tools/x64-windows/tools/pkgconf/pkgconf.exe"
 
 
+# The include PHP 8.4 added to zend_call_stack.h, after zend_portability.h.
+PORTABILITY_INCLUDE = re.compile(r'^#include "zend_portability\.h"(\r?\n)', re.MULTILINE)
+
+
+def declare_call_stack_intrinsic(devel):
+    """Give zend_call_stack.h of the devel pack the intrin.h include PHP 8.4 added to it.
+
+    PHP 8.3's header calls _AddressOfReturnAddress without the header that
+    declares it, which MSVC accepts and clang refuses. Later branches include it
+    themselves and are left as they are.
+    """
+    header = Path(devel) / "include/Zend/zend_call_stack.h"
+    text = header.read_bytes().decode()
+    if "_AddressOfReturnAddress" not in text or "<intrin.h>" in text:
+        return
+    match = PORTABILITY_INCLUDE.search(text)
+    if match is None:
+        raise ValueError("zend_call_stack.h includes no zend_portability.h to add intrin.h after")
+    newline = match.group(1)
+    include = f"#ifdef _MSC_VER{newline}# include <intrin.h>{newline}#endif{newline}"
+    header.write_bytes((text[: match.end()] + include + text[match.end() :]).encode())
+
+
 def strip_cli_objects(llvm, library):
     """Remove the objects of PHP's CLI SAPI from a copy of php8embed.lib."""
     members = run([llvm / "llvm-ar.exe", "t", library]).splitlines()
@@ -1670,15 +1693,7 @@ def frankenphp_go_environment(package, toolchain, libraries, devel, link):
         key: value for key, value in os.environ.items() if key not in TOKEN_VARIABLES | TOOLCHAIN_VARIABLES
     }
     include = Path(devel) / "include"
-    # PHP 8.3's zend_call_stack.h calls _AddressOfReturnAddress without the
-    # header that declares it, which MSVC accepts and clang refuses. Later
-    # branches include intrin.h themselves.
-    flags = [
-        "-include",
-        "intrin.h",
-        f"-DFRANKENPHP_VERSION={package['frankenphp']}",
-        f"-I{Path(libraries, 'include').as_posix()}",
-    ]
+    flags = [f"-DFRANKENPHP_VERSION={package['frankenphp']}", f"-I{Path(libraries, 'include').as_posix()}"]
     flags += [f"-I{(include / name).as_posix()}" for name in ["", "main", "TSRM", "Zend", "ext"]]
     goroot = Path(toolchain["goroot"])
     return env | {
@@ -1753,6 +1768,7 @@ def build_windows_frankenphp(package, workspace, output, cache):
         if "url" in item
     }
     devel = single_directory(extract_windows_zip(sources["php-devel"], work / "devel"))
+    declare_call_stack_intrinsic(devel)
     with tarfile.open(sources["frankenphp"]) as compressed:
         compressed.extractall(work / "source", filter="data")
     source = single_directory(work / "source")
