@@ -113,7 +113,9 @@ jobs:
     needs: plan
     if: needs.plan.outputs.should-build == 'true'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.engine == 'spc' && 90 || 25 }}
+    # SPC compiles PHP and its libraries. Go compiles FrankenPHP for Windows
+    # against the official PHP, after vcpkg builds the libraries it links.
+    timeout-minutes: ${{ matrix.engine == 'spc' && 90 || matrix.engine == 'go' && 60 || 25 }}
     defaults:
       run:
         shell: bash

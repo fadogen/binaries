@@ -5,7 +5,13 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
-from runtime_packages.sources import composer_release, stable_release, windows_php_source
+from runtime_packages.sources import (
+    composer_release,
+    go_release,
+    stable_release,
+    windows_devel_source,
+    windows_php_source,
+)
 
 
 class SourceTests(unittest.TestCase):
@@ -43,6 +49,60 @@ class SourceTests(unittest.TestCase):
         bad = {"8.5": {"version": "8.5.10", "nts-vs17-x64": {"zip": {"path": "php.zip"}}}}
         with self.assertRaises(ValueError):
             windows_php_source(bad, "8.5")
+
+    def test_the_thread_safe_build_and_its_devel_pack_come_from_the_manifest(self):
+        build = {
+            "zip": {"path": "php-8.5.10-Win32-vs17-x64.zip", "sha256": "b" * 64},
+            "devel_pack": {"path": "php-devel-pack-8.5.10-Win32-vs17-x64.zip", "sha256": "c" * 64},
+        }
+        releases = {"8.5": {"version": "8.5.10", "ts-vs17-x64": build}}
+        source = windows_php_source(releases, "8.5", thread_safe=True)
+        self.assertEqual((source["sha256"], source["abi"]), ("b" * 64, "vs17"))
+        self.assertTrue(source["url"].endswith("/php-8.5.10-Win32-vs17-x64.zip"))
+        devel = windows_devel_source(releases, "8.5")
+        self.assertEqual(
+            (devel["name"], devel["version"], devel["sha256"]), ("php-devel", "8.5.10", "c" * 64)
+        )
+        self.assertTrue(devel["url"].endswith("/php-devel-pack-8.5.10-Win32-vs17-x64.zip"))
+        # The non-thread-safe name, or a pack without checksum, is refused.
+        for broken in [
+            {"zip": {"path": "php-8.5.10-nts-Win32-vs17-x64.zip", "sha256": "b" * 64}},
+            {"zip": build["zip"], "devel_pack": {"path": build["devel_pack"]["path"]}},
+        ]:
+            with self.subTest(build=broken), self.assertRaises(ValueError):
+                windows_devel_source({"8.5": {"version": "8.5.10", "ts-vs17-x64": broken}}, "8.5")
+
+    def test_go_is_the_latest_stable_release_for_windows_amd64(self):
+        archive = {
+            "filename": "go1.27.5.windows-amd64.zip",
+            "os": "windows",
+            "arch": "amd64",
+            "kind": "archive",
+            "sha256": "d" * 64,
+        }
+        installer = archive | {"filename": "go1.27.5.windows-amd64.msi", "kind": "installer"}
+        document = [
+            {"version": "go1.28rc1", "stable": False, "files": []},
+            {"version": "go1.27.5", "stable": True, "files": [installer, archive]},
+            {"version": "go1.26.9", "stable": True, "files": []},
+        ]
+        self.assertEqual(
+            go_release(document),
+            {
+                "name": "go",
+                "version": "1.27.5",
+                "sha256": "d" * 64,
+                "url": "https://go.dev/dl/go1.27.5.windows-amd64.zip",
+            },
+        )
+        for broken in [
+            [],
+            [{"version": "go1.27.5", "stable": True, "files": [installer]}],
+            [{"version": "go1.27.5", "stable": True, "files": [archive | {"sha256": "x"}]}],
+            [{"version": "1.27.5", "stable": True, "files": [archive]}],
+        ]:
+            with self.subTest(document=broken), self.assertRaises(ValueError):
+                go_release(broken)
 
 
 if __name__ == "__main__":
