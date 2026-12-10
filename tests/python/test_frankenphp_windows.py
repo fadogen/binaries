@@ -17,10 +17,12 @@ from native_packages.planning import archive_name, fingerprint, identity
 from runtime_packages.php import (
     EMBED_CLI_OBJECT,
     FRANKENPHP_WINDOWS_TAGS,
+    archive_symbols,
     build_windows,
     declare_call_stack_intrinsic,
     frankenphp_go_build,
     frankenphp_go_environment,
+    leave_tls_cache_to_embed,
     php_packager_digest,
     prune_thread_safe_tree,
     vcpkg_libraries,
@@ -34,6 +36,21 @@ from runtime_packages.smoke import Harness
 
 FRANKENPHP = {"minimum": "1.13.2", "packages": ["brotli", "watcher"], "without": ["imap"]}
 BASELINE = "817892b0ecbc6af994dd6df999c73faf795adbf2"
+
+
+def static_library(symbols):
+    """An archive whose first linker member names these symbols, as php8embed.lib's does."""
+    names = b"".join(symbol.encode() + b"\0" for symbol in symbols)
+    table = len(symbols).to_bytes(4, "big") + bytes(4 * len(symbols)) + names
+    header = b"/".ljust(16) + b"0".ljust(12) + b"0".ljust(6) + b"0".ljust(6) + b"0".ljust(8)
+    return b"!<arch>\n" + header + str(len(table)).encode().ljust(10) + b"`\n" + table
+
+
+FRANKENPHP_C = (
+    '#include "frankenphp.h"\n\n#if defined(PHP_WIN32) && defined(ZTS)\n'
+    "/* php8embed.lib's objects reference this per-binary TLS cache pointer. */\n"
+    "TSRMLS_MAIN_CACHE_DEFINE()\n#endif\n\nstatic const char *MODULES_TO_RELOAD[] = {};\n"
+)
 
 
 def windows_release(version, abi, *, thread_safe_abi=None):
@@ -308,6 +325,41 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "zend_portability"):
                 declare_call_stack_intrinsic(temporary)
 
+    def test_the_symbol_table_of_a_static_library_names_what_its_members_define(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            library = Path(temporary, "php8embed.lib")
+            library.write_bytes(static_library(["_tsrm_ls_cache", "__imp_php_embed_init", "php_embed_init"]))
+            self.assertEqual(
+                archive_symbols(library), {"_tsrm_ls_cache", "__imp_php_embed_init", "php_embed_init"}
+            )
+            library.write_bytes(b"!<arch>\n" + b"php_embed.obj/".ljust(16) + b" " * 44)
+            with self.assertRaisesRegex(ValueError, "not an archive with a symbol table"):
+                archive_symbols(library)
+            library.write_bytes(b"embed")
+            with self.assertRaisesRegex(ValueError, "not an archive with a symbol table"):
+                archive_symbols(library)
+
+    def test_the_embed_library_of_php_before_8_6_keeps_the_only_tls_cache(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, library = Path(temporary), Path(temporary, "php8embed.lib")
+            frankenphp_c = source / "frankenphp.c"
+            # From PHP 8.6, the stripped CLI objects took the definition with them.
+            library.write_bytes(static_library(["php_embed_init"]))
+            frankenphp_c.write_bytes(FRANKENPHP_C.encode())
+            leave_tls_cache_to_embed(source, library)
+            self.assertEqual(frankenphp_c.read_bytes().decode(), FRANKENPHP_C)
+            # Before PHP 8.6, php_embed.obj defines it.
+            library.write_bytes(static_library(["_tsrm_ls_cache", "php_embed_init"]))
+            leave_tls_cache_to_embed(source, library)
+            self.assertEqual(
+                frankenphp_c.read_bytes().decode(), FRANKENPHP_C.replace("TSRMLS_MAIN_CACHE_DEFINE()", "")
+            )
+            leave_tls_cache_to_embed(source, library)
+            self.assertNotIn("TSRMLS_MAIN_CACHE_DEFINE", frankenphp_c.read_text())
+            frankenphp_c.write_bytes((FRANKENPHP_C + "TSRMLS_MAIN_CACHE_DEFINE()\n").encode())
+            with self.assertRaisesRegex(ValueError, "more than once"):
+                leave_tls_cache_to_embed(source, library)
+
     def test_only_the_objects_of_the_cli_sapi_leave_the_embed_library(self):
         for member in [r"x64\Release_TS\sapi\cli\php_cli.obj", r"D:\b\sapi\cli\ps_title.obj"]:
             self.assertTrue(EMBED_CLI_OBJECT.fullmatch(member), member)
@@ -418,7 +470,7 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
                 "php.exe": b"cli",
                 "php-cgi.exe": b"cgi",
                 "php8ts.dll": b"php",
-                "php8embed.lib": b"embed",
+                "php8embed.lib": static_library(["_tsrm_ls_cache", "php_embed_init"]),
                 "brotlidec.dll": b"php brotli",
                 "license.txt": b"PHP License",
                 "dev/php8ts.lib": b"import",
@@ -446,6 +498,7 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
                                 {"dependencies": ["brotli", "pthreads"], "builtin-baseline": BASELINE}
                             ).encode(),
                             "frankenphp-1.14.1/caddy/frankenphp/main.go": b"package main",
+                            "frankenphp-1.14.1/frankenphp.c": FRANKENPHP_C.encode(),
                         }
                     ),
                 ),
@@ -472,6 +525,7 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
                 self.assertTrue(check)
                 self.assertEqual(Path(cwd).parts[-2:], ("caddy", "frankenphp"))
                 self.assertTrue((Path(env["CGO_LDFLAGS"].split()[2][2:]) / "php8embed.lib").is_file())
+                self.assertNotIn("TSRMLS_MAIN_CACHE_DEFINE", Path(cwd, "../../frankenphp.c").read_text())
                 Path(arguments[arguments.index("-o") + 1]).write_bytes(b"frankenphp")
                 built.append(arguments)
 

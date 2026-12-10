@@ -209,7 +209,10 @@ concurrency group, described with the
   flags from the same vcpkg, and clang and lld of Visual Studio. PHP 8.3's
   `zend_call_stack.h` gets the `intrin.h` include PHP 8.4 added, as clang refuses
   the intrinsic it calls undeclared. The objects of the CLI SAPI leave a copy of `php8embed.lib`,
-  which Visual Studio 2026 packs ship as bitcode lld cannot read. The tags
+  which Visual Studio 2026 packs ship as bitcode lld cannot read. When the symbol
+  table of what remains still names PHP's thread-local cache pointer, which
+  `php_embed.obj` defines before PHP 8.6, the definition FrankenPHP adds for 8.6
+  is taken out of `frankenphp.c`. The tags
   `nomercure,novulcain,nowatcher` keep Mercure and Vulcain out, as on Unix, and
   the watcher library, which Fadogen's own watcher replaces. The archive holds
   `frankenphp.exe` beside the thread-safe PHP, less its executables, which would

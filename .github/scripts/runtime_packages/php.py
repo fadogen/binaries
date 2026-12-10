@@ -1679,6 +1679,38 @@ def declare_call_stack_intrinsic(devel):
     header.write_bytes((text[: match.end()] + include + text[match.end() :]).encode())
 
 
+# FrankenPHP's own definition of PHP's thread-local cache pointer, on Windows.
+MAIN_CACHE_DEFINITION = re.compile(r"^TSRMLS_MAIN_CACHE_DEFINE\(\)", re.MULTILINE)
+
+
+def archive_symbols(library):
+    """The external symbols the members of an archive define, read from its first linker member."""
+    data = Path(library).read_bytes()
+    if not data.startswith(b"!<arch>\n") or data[8:24].rstrip() != b"/":
+        raise ValueError(f"{Path(library).name} is not an archive with a symbol table")
+    table = data[68 : 68 + int(data[56:66])]
+    count = int.from_bytes(table[:4], "big")
+    return {name.decode() for name in table[4 + 4 * count :].split(b"\0")[:count]}
+
+
+def leave_tls_cache_to_embed(source, library):
+    """Drop FrankenPHP's definition of `_tsrm_ls_cache` when the stripped php8embed.lib defines it.
+
+    Before PHP 8.6, php_embed.c defines the thread-local cache pointer itself.
+    From 8.6, the CLI objects of php8embed.lib define it, so FrankenPHP, whose
+    release strips them and builds only the newest PHP, defines it in
+    frankenphp.c. Linking both definitions fails on a duplicate symbol.
+    """
+    if "_tsrm_ls_cache" not in archive_symbols(library):
+        return
+    path = Path(source) / "frankenphp.c"
+    text, count = MAIN_CACHE_DEFINITION.subn("", path.read_bytes().decode())
+    if count > 1:
+        raise ValueError("frankenphp.c defines the thread-local cache pointer more than once")
+    if count:
+        path.write_bytes(text.encode())
+
+
 def strip_cli_objects(llvm, library):
     """Remove the objects of PHP's CLI SAPI from a copy of php8embed.lib."""
     members = run([llvm / "llvm-ar.exe", "t", library]).splitlines()
@@ -1782,6 +1814,7 @@ def build_windows_frankenphp(package, workspace, output, cache):
         link.mkdir()
         shutil.copyfile(root / "php8embed.lib", link / "php8embed.lib")
         strip_cli_objects(llvm, link / "php8embed.lib")
+        leave_tls_cache_to_embed(source, link / "php8embed.lib")
         prune_thread_safe_tree(root)
         add_pecl_dlls(root / "ext", sources)
         toolchain = {"goroot": goroot, "gopath": work / "gopath", "llvm": llvm, "pkg_config": pkg_config}
