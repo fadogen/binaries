@@ -164,7 +164,16 @@ def typesense(harness, package):
         harness.stop(process)
 
 
+def crate_notice(harness):
+    """A Rust runtime carries the notice of the crates it links, each license with its crates."""
+    notice = harness.root / "THIRD_PARTY.md"
+    require(notice.is_file(), "The runtime has no notice of the crates it links")
+    text = notice.read_text()
+    require("\nUsed by:\n\n- " in text and "````text\n" in text, "The crate notice lists no crate")
+
+
 def garage(harness, package):
+    crate_notice(harness)
     executable = harness.root / "garage"
     require(package["version"] in harness.command([executable, "--version"]))
     port, rpc, admin = free_port(), free_port(), free_port()
@@ -251,6 +260,7 @@ def sshpass(harness, package):
 
 
 def vp(harness, package):
+    crate_notice(harness)
     windows = package["os"] == "windows"
     executable = harness.root / ("vp.exe" if windows else "vp")
     # The probe the official installers run before they hand over to the binary.

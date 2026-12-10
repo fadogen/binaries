@@ -9,5 +9,9 @@
   "windows_targets": [
     {"os": "windows", "arch": "x86_64", "runner": "windows-2025"}
   ],
-  "reverb_repository": "fouteox/fadogen-reverb"
+  "reverb_repository": "fouteox/fadogen-reverb",
+  "crates": {
+    "vp": {"manifest": "crates/vp_global_cli/Cargo.toml", "members": ["crates/*"]},
+    "garage": {"manifest": "src/garage/Cargo.toml", "licenses": ["AGPL-3.0", "AGPL-3.0-only"]}
+  }
 }
