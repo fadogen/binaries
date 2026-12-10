@@ -22,6 +22,7 @@ from runtime_packages.php import (
     frankenphp_go_environment,
     php_packager_digest,
     prune_thread_safe_tree,
+    vcpkg_libraries,
     vcpkg_ports,
     visual_studio_llvm,
     windows_dlls,
@@ -154,11 +155,26 @@ class WindowsFrankenPHPPlanTests(unittest.TestCase):
         self.assertEqual((package["xdebug"], package["redis"]), ("3.5.0", "6.3.0"))
         self.assertNotEqual(package["deps"], planned(windows_php())["deps"])
 
-    def test_a_dll_without_a_thread_safe_build_is_not_named(self):
+    def test_a_dll_without_a_thread_safe_build_is_left_out_by_name(self):
         package = frankenphp_package(dlls={"redis": thread_safe_dlls()["redis"]})
         self.assertNotIn("xdebug", package)
         self.assertEqual(package["redis"], "6.3.0")
         self.assertNotIn("xdebug", [row["name"] for row in package["components"]])
+        # Publication expects the modules of the PHP package less those it names.
+        self.assertEqual(package["without"], ["xdebug"])
+
+    def test_only_the_dlls_of_the_php_package_are_carried(self):
+        php = windows_php()
+        del php["redis"]
+        package = frankenphp_package(php=php)
+        self.assertNotIn("redis", package)
+        self.assertNotIn("redis", [row["name"] for row in package["components"]])
+        self.assertEqual((package["xdebug"], package["without"]), ("3.5.0", []))
+
+    def test_a_thread_safe_dll_of_another_release_fails_the_plan(self):
+        dlls = thread_safe_dlls() | {"redis": ("6.2.0", thread_safe_dlls()["redis"][1])}
+        with self.assertRaisesRegex(ValueError, "another release"):
+            frankenphp_package(dlls=dlls)
 
     def test_a_release_below_the_floor_fails_the_plan(self):
         for release in ["1.13.1", "latest"]:
@@ -208,6 +224,33 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
             with self.subTest(manifest=broken), self.assertRaisesRegex(ValueError, "vcpkg"):
                 vcpkg_ports(broken)
 
+    def test_pkgconf_comes_from_the_same_vcpkg_in_a_tree_apart_from_the_ports(self):
+        commands = []
+        with tempfile.TemporaryDirectory() as temporary:
+            source, root = Path(temporary, "source"), Path(temporary, "vcpkg")
+            source.mkdir()
+            (source / "vcpkg.json").write_text(
+                json.dumps({"dependencies": ["brotli", "pthreads"], "builtin-baseline": BASELINE})
+            )
+            with patch("runtime_packages.php.subprocess.run", lambda command, **_: commands.append(command)):
+                libraries, ports, pkg_config = vcpkg_libraries(source, root)
+        installs = {
+            next(part for part in command if str(part).startswith("--x-install-root=")): command[
+                command.index("--disable-metrics") + 1 :
+            ]
+            for command in commands
+            if command[1:2] == ["install"]
+        }
+        self.assertEqual(
+            installs,
+            {
+                f"--x-install-root={root / 'installed'}": ["brotli", "pthreads"],
+                f"--x-install-root={root / 'tools'}": ["pkgconf"],
+            },
+        )
+        self.assertEqual((libraries, ports), (root / "installed/x64-windows", ["brotli", "pthreads"]))
+        self.assertEqual(pkg_config, root / "tools/x64-windows/tools/pkgconf/pkgconf.exe")
+
     def test_the_llvm_of_visual_studio_is_the_x64_hosted_one_with_every_tool(self):
         tools = ["clang.exe", "lld-link.exe", "llvm-ar.exe"]
         with tempfile.TemporaryDirectory() as temporary:
@@ -249,7 +292,12 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
 
     def test_go_compiles_against_the_thread_safe_php_with_clang_and_lld(self):
         package = frankenphp_package()
-        toolchain = {"goroot": Path("D:/w/go"), "gopath": Path("D:/w/gopath"), "llvm": Path("/vs/llvm/bin")}
+        toolchain = {
+            "goroot": Path("D:/w/go"),
+            "gopath": Path("D:/w/gopath"),
+            "llvm": Path("/vs/llvm/bin"),
+            "pkg_config": Path("D:/w/pkgconf.exe"),
+        }
         with patch.dict(os.environ, {"PATH": "C:/Windows", "GH_TOKEN": "secret", "SPC_TARGET": "x"}):
             env = frankenphp_go_environment(
                 package, toolchain, Path("D:/w/vcpkg"), Path("D:/w/devel"), Path("D:/w/link")
@@ -261,7 +309,10 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
             (env["CC"], env["CXX"], env["CGO_ENABLED"], env["GOTOOLCHAIN"]),
             ("clang", "clang++", "1", "local"),
         )
+        # cgo asks this pkgconf, never the runner's, for the flags of Brotli.
+        self.assertEqual(env["PKG_CONFIG"], str(Path("D:/w/pkgconf.exe")))
         cflags = env["CGO_CFLAGS"].split()
+        self.assertEqual(cflags[:2], ["-include", "intrin.h"])
         self.assertIn("-DFRANKENPHP_VERSION=1.14.1", cflags)
         for directory in ["include/", "include/main", "include/TSRM", "include/Zend", "include/ext"]:
             self.assertIn(f"-ID:/w/devel/{directory}".rstrip("/"), [flag.rstrip("/") for flag in cflags])
@@ -399,7 +450,8 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
             with (
                 patch("runtime_packages.php.visual_studio_llvm", return_value=work / "llvm"),
                 patch(
-                    "runtime_packages.php.vcpkg_libraries", return_value=(libraries, ["brotli", "pthreads"])
+                    "runtime_packages.php.vcpkg_libraries",
+                    return_value=(libraries, ["brotli", "pthreads"], work / "pkgconf.exe"),
                 ),
                 patch("runtime_packages.php.strip_cli_objects"),
                 patch("runtime_packages.php.subprocess.run", go_build),

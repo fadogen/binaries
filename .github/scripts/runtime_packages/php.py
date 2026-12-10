@@ -236,6 +236,11 @@ def incompatible_releases(config, branch):
     return dict(sorted(releases.items()))
 
 
+# The PECL extensions a Windows package of PHP or FrankenPHP adds as DLLs, by
+# the name each package records its release under.
+PECL_DLLS = ("xdebug", "redis")
+
+
 def windows_dlls(windows, branches, releases, *, thread_safe=False):
     """The PECL DLLs of each branch's Windows package, keyed by extension name.
 
@@ -447,23 +452,30 @@ def windows_frankenphp_package(php, windows, frankenphp, sources, cache):
     thread_safe = windows_php_source(windows, major, thread_safe=True)
     if (thread_safe["version"], thread_safe["abi"]) != (php["version"], nts["abi"]):
         raise ValueError("The thread-safe Windows build differs from the PHP package")
+    # windows.php.net and Xdebug can publish the thread-safe DLL of a PECL
+    # release after the other one. FrankenPHP carries the thread-safe DLL of each
+    # extension its PHP package carries, and leaves out, in `without`, those
+    # whose DLL is not published yet, as publication compares the modules of both.
+    dlls = {name: dll for name, dll in sources["dlls"].items() if name in php}
+    if any(php[name] != version for name, (version, _) in dlls.items()):
+        raise ValueError("A thread-safe PECL DLL is of another release than the PHP package's")
     package = {
         key: value
         for key, value in php.items()
-        if key not in ["deps", "id", "filename", "components", "xdebug", "redis"]
+        if key not in ["deps", "id", "filename", "components", *PECL_DLLS]
     }
     return package | {
         "service": "frankenphp",
         "engine": "go",
         "frankenphp": release,
-        "without": [],
-        **{name: version for name, (version, _) in sources["dlls"].items()},
+        "without": [name for name in PECL_DLLS if name in php and name not in dlls],
+        **{name: version for name, (version, _) in dlls.items()},
         "components": [
             {key: value for key, value in thread_safe.items() if key != "abi"},
             windows_devel_source(windows, major),
             *(
                 {"name": name, "version": version, **cache.source(url)}
-                for name, (version, url) in sources["dlls"].items()
+                for name, (version, url) in dlls.items()
             ),
             {
                 "name": "frankenphp",
@@ -1612,27 +1624,36 @@ def vcpkg_ports(manifest):
 
 
 def vcpkg_libraries(source, root):
-    """Install the ports of FrankenPHP's vcpkg manifest from vcpkg at its baseline."""
+    """Install the ports of FrankenPHP's vcpkg manifest, and pkgconf, from vcpkg at its baseline.
+
+    cgo asks pkg-config for the flags of Brotli. The runner's own pkg-config is
+    a Perl script that the Perl of Git's shell cannot start, so the build takes
+    pkgconf from the same vcpkg, in a tree of its own: the archive copies the
+    DLLs of the manifest's ports only. Returns the ports' tree, the ports and
+    the pkgconf program.
+    """
     baseline, ports = vcpkg_ports(read_json(source / "vcpkg.json"))
     env = {key: value for key, value in os.environ.items() if key not in TOKEN_VARIABLES | {"VCPKG_ROOT"}}
     subprocess.run(["git", "init", "--quiet", root], check=True)
     subprocess.run(["git", "-C", root, "fetch", "--quiet", "--depth=1", VCPKG, baseline], check=True)
     subprocess.run(["git", "-C", root, "checkout", "--quiet", "FETCH_HEAD"], check=True)
     subprocess.run(["cmd", "/c", root / "bootstrap-vcpkg.bat", "-disableMetrics"], check=True, env=env)
-    subprocess.run(
-        [
-            root / "vcpkg.exe",
-            "install",
-            f"--vcpkg-root={root}",
-            "--triplet=x64-windows",
-            "--disable-metrics",
-            *ports,
-        ],
-        cwd=root,
-        check=True,
-        env=env,
-    )
-    return root / "installed/x64-windows", ports
+    for tree, names in [(root / "installed", ports), (root / "tools", ["pkgconf"])]:
+        subprocess.run(
+            [
+                root / "vcpkg.exe",
+                "install",
+                f"--vcpkg-root={root}",
+                f"--x-install-root={tree}",
+                "--triplet=x64-windows",
+                "--disable-metrics",
+                *names,
+            ],
+            cwd=root,
+            check=True,
+            env=env,
+        )
+    return root / "installed/x64-windows", ports, root / "tools/x64-windows/tools/pkgconf/pkgconf.exe"
 
 
 def strip_cli_objects(llvm, library):
@@ -1649,7 +1670,15 @@ def frankenphp_go_environment(package, toolchain, libraries, devel, link):
         key: value for key, value in os.environ.items() if key not in TOKEN_VARIABLES | TOOLCHAIN_VARIABLES
     }
     include = Path(devel) / "include"
-    flags = [f"-DFRANKENPHP_VERSION={package['frankenphp']}", f"-I{Path(libraries, 'include').as_posix()}"]
+    # PHP 8.3's zend_call_stack.h calls _AddressOfReturnAddress without the
+    # header that declares it, which MSVC accepts and clang refuses. Later
+    # branches include intrin.h themselves.
+    flags = [
+        "-include",
+        "intrin.h",
+        f"-DFRANKENPHP_VERSION={package['frankenphp']}",
+        f"-I{Path(libraries, 'include').as_posix()}",
+    ]
     flags += [f"-I{(include / name).as_posix()}" for name in ["", "main", "TSRM", "Zend", "ext"]]
     goroot = Path(toolchain["goroot"])
     return env | {
@@ -1666,6 +1695,7 @@ def frankenphp_go_environment(package, toolchain, libraries, devel, link):
         "CGO_ENABLED": "1",
         "CC": "clang",
         "CXX": "clang++",
+        "PKG_CONFIG": str(toolchain["pkg_config"]),
         "PKG_CONFIG_PATH": str(Path(libraries, "lib/pkgconfig")),
         "CGO_CFLAGS": " ".join(flags),
         "CGO_LDFLAGS": " ".join(
@@ -1729,7 +1759,7 @@ def build_windows_frankenphp(package, workspace, output, cache):
     goroot = single_directory(extract_windows_zip(sources["go"], work / "go"))
     llvm = visual_studio_llvm()
     print(f"FrankenPHP compiles with the LLVM in {llvm}", flush=True)
-    libraries, ports = vcpkg_libraries(source, work / "vcpkg")
+    libraries, ports, pkg_config = vcpkg_libraries(source, work / "vcpkg")
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         root = extract_windows_zip(sources["php"], Path(temporary) / "frankenphp")
         link = work / "link"
@@ -1738,7 +1768,7 @@ def build_windows_frankenphp(package, workspace, output, cache):
         strip_cli_objects(llvm, link / "php8embed.lib")
         prune_thread_safe_tree(root)
         add_pecl_dlls(root / "ext", sources)
-        toolchain = {"goroot": goroot, "gopath": work / "gopath", "llvm": llvm}
+        toolchain = {"goroot": goroot, "gopath": work / "gopath", "llvm": llvm, "pkg_config": pkg_config}
         binary = work / "frankenphp.exe"
         subprocess.run(
             frankenphp_go_build(package, goroot, binary),

@@ -203,9 +203,12 @@ concurrency group, described with the
   publishes for the version of the PHP package, the same release built from the
   same sources and DLLs as its NTS ZIP: the plan refuses a thread-safe build of
   another version or compiler. It takes the thread-safe builds of the PECL DLLs
-  the PHP package carries, the latest stable Go from go.dev, Brotli and pthreads
-  from vcpkg at the baseline of FrankenPHP's `vcpkg.json`, and clang and lld of
-  Visual Studio. The objects of the CLI SAPI leave a copy of `php8embed.lib`,
+  the PHP package carries, and names in `without` each one not published yet,
+  the latest stable Go from go.dev, Brotli and pthreads from vcpkg at the
+  baseline of FrankenPHP's `vcpkg.json`, with the pkgconf cgo asks for Brotli's
+  flags from the same vcpkg, and clang and lld of Visual Studio. PHP 8.3's
+  headers get `intrin.h` from the command line, as clang refuses the intrinsic
+  they call undeclared. The objects of the CLI SAPI leave a copy of `php8embed.lib`,
   which Visual Studio 2026 packs ship as bitcode lld cannot read. The tags
   `nomercure,novulcain,nowatcher` keep Mercure and Vulcain out, as on Unix, and
   the watcher library, which Fadogen's own watcher replaces. The archive holds
