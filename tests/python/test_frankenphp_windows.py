@@ -23,6 +23,7 @@ from runtime_packages.php import (
     php_packager_digest,
     prune_thread_safe_tree,
     vcpkg_ports,
+    visual_studio_llvm,
     windows_dlls,
     windows_frankenphp_package,
 )
@@ -206,6 +207,39 @@ class WindowsFrankenPHPBuildTests(unittest.TestCase):
         ]:
             with self.subTest(manifest=broken), self.assertRaisesRegex(ValueError, "vcpkg"):
                 vcpkg_ports(broken)
+
+    def test_the_llvm_of_visual_studio_is_the_x64_hosted_one_with_every_tool(self):
+        tools = ["clang.exe", "lld-link.exe", "llvm-ar.exe"]
+        with tempfile.TemporaryDirectory() as temporary:
+            installation = Path(temporary)
+
+            def lookup():
+                with (
+                    patch.dict(os.environ, {"ProgramFiles(x86)": temporary}),
+                    patch("runtime_packages.php.run", return_value=f"{installation}\r\n"),
+                ):
+                    return visual_studio_llvm()
+
+            with self.assertRaisesRegex(ValueError, "no directory with clang.exe"):
+                lookup()
+            older = installation / "VC/Tools/Llvm/bin"
+            older.mkdir(parents=True)
+            for tool in tools:
+                (older / tool).touch()
+            self.assertEqual(lookup(), older)
+            x64 = installation / "VC/Tools/Llvm/x64/bin"
+            x64.mkdir(parents=True)
+            for tool in tools[:-1]:
+                (x64 / tool).touch()
+            self.assertEqual(lookup(), older)
+            (x64 / tools[-1]).touch()
+            self.assertEqual(lookup(), x64)
+        with (
+            patch.dict(os.environ, {"ProgramFiles(x86)": "C:/x86"}),
+            patch("runtime_packages.php.run", return_value="\r\n"),
+            self.assertRaisesRegex(ValueError, "No Visual Studio installation has the clang component"),
+        ):
+            visual_studio_llvm()
 
     def test_only_the_objects_of_the_cli_sapi_leave_the_embed_library(self):
         for member in [r"x64\Release_TS\sapi\cli\php_cli.obj", r"D:\b\sapi\cli\ps_title.obj"]:

@@ -1566,6 +1566,13 @@ def prune_thread_safe_tree(root):
         raise ValueError("The thread-safe PHP archive holds no php8ts.dll or ext directory")
 
 
+# The tools the build calls from the LLVM of Visual Studio.
+LLVM_TOOLS = ("clang.exe", "lld-link.exe", "llvm-ar.exe")
+# x64/bin holds the LLVM that Visual Studio builds for an x64 host, bin the one
+# FrankenPHP's own workflow takes from Visual Studio 2022.
+LLVM_DIRECTORIES = ("VC/Tools/Llvm/x64/bin", "VC/Tools/Llvm/bin")
+
+
 def visual_studio_llvm():
     """The clang and lld of Visual Studio, those FrankenPHP's own Windows build uses."""
     vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
@@ -1581,10 +1588,16 @@ def visual_studio_llvm():
             "installationPath",
         ]
     ).strip()
-    llvm = Path(installation) / "VC/Tools/Llvm/bin"
-    if not installation or not (llvm / "clang.exe").is_file():
-        raise ValueError("Visual Studio provides no clang")
-    return llvm
+    if not installation:
+        raise ValueError("No Visual Studio installation has the clang component")
+    for directory in LLVM_DIRECTORIES:
+        llvm = Path(installation) / directory
+        if all((llvm / tool).is_file() for tool in LLVM_TOOLS):
+            return llvm
+    raise ValueError(
+        f"Visual Studio at {installation} has no directory with {', '.join(LLVM_TOOLS)}"
+        f" among {', '.join(LLVM_DIRECTORIES)}"
+    )
 
 
 def vcpkg_ports(manifest):
@@ -1715,6 +1728,7 @@ def build_windows_frankenphp(package, workspace, output, cache):
     source = single_directory(work / "source")
     goroot = single_directory(extract_windows_zip(sources["go"], work / "go"))
     llvm = visual_studio_llvm()
+    print(f"FrankenPHP compiles with the LLVM in {llvm}", flush=True)
     libraries, ports = vcpkg_libraries(source, work / "vcpkg")
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         root = extract_windows_zip(sources["php"], Path(temporary) / "frankenphp")
