@@ -184,6 +184,21 @@ class BuildTests(unittest.TestCase):
             ],
         )
 
+    def test_globs_match_as_bazel_reads_them(self):
+        paths = [
+            "include/a.h",
+            "include/x/y/b.h",
+            "include/c.hpp",
+            "src/include/d.h",
+            "src/e.cpp",
+            "src/f/g.cpp",
+        ]
+        self.assertEqual(compiled(paths, ["include/**/*.h"]), ["include/a.h", "include/x/y/b.h"])
+        self.assertEqual(compiled(paths, ["src/*.cpp"]), ["src/e.cpp"])
+        self.assertEqual(compiled(paths, ["src/**"]), ["src/e.cpp", "src/f/g.cpp", "src/include/d.h"])
+        self.assertEqual(compiled(paths, ["src/?.cpp", "include/c.hpp"]), ["include/c.hpp", "src/e.cpp"])
+        self.assertEqual(compiled(["include/a+b.h"], ["include/a+b.h"]), ["include/a+b.h"])
+
     def test_a_build_this_reader_cannot_follow_fails(self):
         for build, error in [
             ('cc_binary(name = "typesense-server", srcs = SOURCES)', "computes the srcs"),

@@ -136,13 +136,25 @@ def server_patterns(build, target):
     return sorted(patterns)
 
 
+def glob_pattern(pattern):
+    """The regular expression of a Bazel glob: `*` and `?` within a segment, `**` across segments."""
+    parts, regex = pattern.split("/"), ""
+    for index, part in enumerate(parts):
+        last = index == len(parts) - 1
+        if part == "**":
+            regex += ".*" if last else "(?:[^/]+/)*"
+            continue
+        regex += "".join(
+            "[^/]*" if char == "*" else "[^/]" if char == "?" else re.escape(char) for char in part
+        )
+        regex += "" if last else "/"
+    return re.compile(regex)
+
+
 def compiled(paths, patterns):
-    """The paths of the tree that a pattern of the server names, as Bazel's glob reads `**`."""
-    return sorted(
-        path
-        for path in paths
-        if any(path == pattern or PurePosixPath(path).full_match(pattern) for pattern in patterns)
-    )
+    """The paths of the tree that a pattern of the server names, as Bazel's glob reads them."""
+    expressions = [glob_pattern(pattern) for pattern in patterns]
+    return sorted(path for path in paths if any(expression.fullmatch(path) for expression in expressions))
 
 
 def tree_files(source, target):
