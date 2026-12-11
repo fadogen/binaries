@@ -57,6 +57,45 @@ http_archive(
     url = "https://dl.test/elfutils-0.191.zip",
 )
 """
+# The server links openssl, zlib through the BUILD file the tree keeps for openssl, and
+# elfutils on Linux only. The build uses rules_perl as a toolchain, which links nothing.
+BUILD = """
+cc_library(
+    name = "linux_deps",
+    deps = ["@elfutils//:libdw"],
+)
+
+cc_binary(
+    name = "typesense-server",
+    srcs = ["src/main/typesense_server.cpp"],
+    deps = ["@openssl"] + select({
+        "@platforms//os:linux": [":linux_deps"],
+        "//conditions:default": [],
+    }),
+)
+"""
+OPENSSL_BUILD = """
+configure_make(
+    name = "openssl",
+    lib_source = ":all_srcs",
+    toolchains = ["@rules_perl//:current_toolchain"],
+    deps = ["@com_github_madler_zlib//:zlib"],
+)
+"""
+ZLIB_BUILD = """
+_HEADERS = ["zlib.h", "zconf.h"]
+
+cc_library(
+    name = "zlib",
+    srcs = ["adler32.c"],
+    hdrs = ["zlib/include/" + header for header in _HEADERS],
+)
+"""
+RELEASE = {
+    "tag_name": "v30.2",
+    "created_at": "2026-04-09T13:12:37Z",
+    "published_at": "2026-04-09T15:40:02Z",
+}
 
 
 def tar_gz(files):
@@ -116,6 +155,8 @@ class LibraryNoticeTests(unittest.TestCase):
             "https://www.openssl.org/source/openssl-3.0.5.tar.gz": self.openssl,
             "https://dl.test/elfutils-0.191.zip": self.elfutils,
         }
+        # The GitHub API as the plan reads it, by URL, and the URLs it read.
+        self.api, self.calls = {}, []
 
     def config(self):
         return {
@@ -124,6 +165,7 @@ class LibraryNoticeTests(unittest.TestCase):
                 "com_github_madler_zlib": {
                     "pin": "v1.2.12",
                     "commit": ZLIB,
+                    "release": "v30.2",
                     "license": "Zlib",
                     "files": [{"path": "zlib.h", "comment": True}],
                 },
@@ -139,11 +181,27 @@ class LibraryNoticeTests(unittest.TestCase):
                     "os": ["linux"],
                 },
             },
+            "tree": {"target": "typesense-server"},
         }
 
-    def plan(self, config=None, workspace=None):
+    def github(self, url):
+        self.calls.append(url)
+        if url not in self.api:
+            raise OSError(f"HTTP Error 404: Not Found: {url}")
+        return self.api[url]
+
+    def plan(self, config=None, workspace=None, files=None):
+        tree = {
+            "WORKSPACE": workspace or self.workspace,
+            "BUILD": BUILD,
+            "bazel/openssl3.BUILD": OPENSSL_BUILD,
+            "bazel/zlib.BUILD": ZLIB_BUILD,
+            **(files or {}),
+        }
+        archive = self.directory / "typesense.tar.gz"
+        archive.write_bytes(tar_gz({f"typesense-30.2/{path}": text for path, text in tree.items()}))
         cache = Cache(self.directory, self.objects)
-        return plan_notices(workspace or self.workspace, config or self.config(), cache), cache
+        return plan_notices(archive, config or self.config(), cache, RELEASE, self.github), cache
 
     def test_the_workspace_rules_are_read_with_their_literal_arguments(self):
         repositories = workspace_repositories(self.workspace)
@@ -175,6 +233,8 @@ class LibraryNoticeTests(unittest.TestCase):
             [row["name"] for row in for_target(notices, "darwin")], ["com_github_madler_zlib", "openssl"]
         )
         self.assertNotIn("os", for_target(notices, "linux")[0])
+        # The tag was resolved for this very release, so nothing asks GitHub again.
+        self.assertEqual(self.calls, [])
 
     def test_a_repository_outside_the_configuration_or_gone_from_the_workspace_fails_the_plan(self):
         config = self.config()
@@ -196,10 +256,69 @@ class LibraryNoticeTests(unittest.TestCase):
         ):
             self.plan(workspace=self.workspace.replace("v1.2.12", "v1.2.13"))
 
+    def test_a_tag_pin_is_resolved_again_for_another_release(self):
+        config = self.config()
+        config["linked"]["com_github_madler_zlib"]["release"] = "v30.1"
+        tag = "https://api.github.com/repos/madler/zlib/commits/v1.2.12"
+        self.api[tag] = {"sha": ZLIB}
+        self.plan(config)
+        self.assertEqual(self.calls, [tag])
+        self.api[tag] = {"sha": "4" * 40}
+        with self.assertRaisesRegex(
+            ValueError,
+            f"Typesense v30.2 builds com_github_madler_zlib from v1.2.12 at {'4' * 40}, "
+            f"its notice was reviewed at {ZLIB} for v30.1",
+        ):
+            self.plan(config)
+
+    def test_a_branch_pin_must_name_the_reviewed_commit_while_the_release_was_built(self):
+        workspace = self.workspace.replace('tag = "v1.2.12"', 'branch = "develop"')
+        config = self.config()
+        config["linked"]["com_github_madler_zlib"] |= {"pin": "develop", "release": "v30.1"}
+        api = "https://api.github.com/repos/madler/zlib/commits?sha=develop&until="
+        built, published = (f"{api}{RELEASE[date]}&per_page=1" for date in ["created_at", "published_at"])
+        self.api |= {built: [{"sha": ZLIB}], published: [{"sha": ZLIB}]}
+        notices, _ = self.plan(config, workspace)
+        self.assertEqual(notices[0]["revision"], ZLIB)
+        self.assertEqual(self.calls, [built, published])
+        # The branch moved between the release's commit and its publication.
+        self.api[published] = [{"sha": "4" * 40}]
+        with self.assertRaisesRegex(
+            ValueError, f"from develop at {ZLIB}, {'4' * 40}, its notice was reviewed"
+        ):
+            self.plan(config, workspace)
+        self.api[built] = []
+        with self.assertRaisesRegex(
+            ValueError, "madler/zlib could not give the commit of develop: no commit at"
+        ):
+            self.plan(config, workspace)
+        # A branch gone from the repository, as snowball's master is.
+        del self.api[built]
+        with self.assertRaisesRegex(
+            ValueError, "madler/zlib could not give the commit of develop: HTTP Error 404"
+        ):
+            self.plan(config, workspace)
+
+    def test_the_server_links_only_repositories_classified_as_linked(self):
+        for name in ["openssl", "com_github_madler_zlib", "elfutils"]:
+            with self.subTest(name=name):
+                config = self.config()
+                del config["linked"][name]
+                config["build"].append(name)
+                with self.assertRaisesRegex(ValueError, f"lists as build-only: {name}"):
+                    self.plan(config)
+        build = BUILD.replace('["@openssl"]', '["@openssl", "@nlohmann_json//:json"]')
+        with self.assertRaisesRegex(ValueError, "its WORKSPACE does not declare: nlohmann_json"):
+            self.plan(files={"BUILD": build})
+
     def test_a_tag_or_branch_pin_needs_the_reviewed_commit(self):
         config = self.config()
         del config["linked"]["com_github_madler_zlib"]["commit"]
         with self.assertRaisesRegex(ValueError, "names no commit for its v1.2.12"):
+            self.plan(config)
+        config = self.config()
+        del config["linked"]["com_github_madler_zlib"]["release"]
+        with self.assertRaisesRegex(ValueError, "names no release its v1.2.12 was resolved for"):
             self.plan(config)
         config = self.config()
         config["linked"]["rules_perl"] = {
@@ -308,8 +427,10 @@ class LibraryNoticeTests(unittest.TestCase):
                 license_files(settings)
                 if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", settings["pin"]):
                     self.assertRegex(settings.get("commit", ""), COMMIT)
+                    self.assertRegex(settings.get("release", ""), r"^v\d+\.\d+$")
                 else:
                     self.assertNotIn("commit", settings)
+                    self.assertNotIn("release", settings)
 
 
 if __name__ == "__main__":

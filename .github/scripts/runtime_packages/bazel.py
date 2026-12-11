@@ -5,8 +5,10 @@ builds it from the external repositories that the WORKSPACE of the release tag d
 each pinned by commit, tag, branch or archive checksum. The configuration classifies
 every repository as linked into the server or used by the build alone, and names the
 license files of each linked one at the pin its classification was reviewed at. A
-repository the configuration does not name, or a pin that moved, fails the plan, so a
-new or updated library is reviewed before it ships.
+repository the configuration does not name, a pin that moved, a tag or branch that
+names another commit for the release, or a repository the BUILD files of the tree link
+while the configuration lists it as build-only, fails the plan, so a new or updated
+library is reviewed before it ships.
 """
 
 import ast
@@ -16,10 +18,11 @@ import tarfile
 import textwrap
 import zipfile
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 from native_packages.copyleft import copyleft, source
 
-from .tree_notices import render_tree
+from .tree_notices import linked_repositories, render_tree
 
 CONFIG = Path(__file__).resolve().parents[2] / "config/typesense-notices.json"
 
@@ -28,7 +31,18 @@ HTTP_RULES = {"http_archive", "http_file"}
 COMMIT = re.compile(r"[0-9a-f]{40}")
 GITHUB = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?")
 # The arguments read from a repository rule, which must be literals.
-ARGUMENTS = {"name", "remote", "commit", "tag", "branch", "url", "urls", "sha256", "strip_prefix"}
+ARGUMENTS = {
+    "name",
+    "remote",
+    "commit",
+    "tag",
+    "branch",
+    "url",
+    "urls",
+    "sha256",
+    "strip_prefix",
+    "build_file",
+}
 
 
 def configuration():
@@ -132,14 +146,39 @@ def workspace_of(source):
         return archive.extractfile(members[0]).read().decode()
 
 
-def plan_notices(workspace, config, cache):
-    """Each linked repository of a WORKSPACE with the planned sources of its license files.
+def reference_commits(repository, rule, release, github):
+    """The commits a tag or branch of a GitHub repository gives for a Typesense release.
+
+    A branch gives its newest commit at the date of the release's commit and at its
+    publication, the build having run between the two. A tag gives the commit it names
+    now, a tag having no history to read at a date.
+    """
+    api = f"https://api.github.com/repos/{repository}/commits"
+    try:
+        if "tag" in rule:
+            return {github(f"{api}/{quote(rule['tag'], safe='')}")["sha"]}
+        commits = set()
+        for date in (release["created_at"], release["published_at"]):
+            rows = github(
+                f"{api}?sha={quote(rule['branch'], safe='')}&until={quote(date, safe=':')}&per_page=1"
+            )
+            if not rows:
+                raise ValueError(f"no commit at {date}")
+            commits.add(rows[0]["sha"])
+        return commits
+    except (OSError, ValueError) as error:
+        raise ValueError(f"{repository} could not give the commit of {pin(rule)}: {error}") from error
+
+
+def plan_notices(archive, config, cache, release, github):
+    """Each linked repository of a Typesense source archive with the planned sources of its license files.
 
     A repository from GitHub gives its files at the pinned commit, which raw URLs address
-    immutably; a tag or branch pin names the commit its classification was reviewed at.
+    immutably; a tag or branch pin names the commit it was reviewed at and the Typesense
+    release it was resolved for, and another release resolves it again through `github`.
     An archive gives them from its own bytes, checked against the WORKSPACE checksum.
     """
-    repositories = workspace_repositories(workspace)
+    repositories = workspace_repositories(workspace_of(archive))
     linked, build = config["linked"], set(config["build"])
     if overlap := sorted(build & set(linked)):
         raise ValueError(
@@ -151,6 +190,16 @@ def plan_notices(workspace, config, cache):
         )
     if stale := sorted((build | set(linked)) - set(repositories)):
         raise ValueError(f"Typesense no longer declares: {', '.join(stale)}")
+    build_files = {name: rule["build_file"] for name, rule in repositories.items() if "build_file" in rule}
+    reached = linked_repositories(archive, build_files, config["tree"]["target"])
+    if undeclared := sorted(reached - set(repositories)):
+        raise ValueError(
+            f"The Typesense server links repositories its WORKSPACE does not declare: {', '.join(undeclared)}"
+        )
+    if built := sorted(reached & build):
+        raise ValueError(
+            f"The Typesense server links repositories its notice configuration lists as build-only: {', '.join(built)}"
+        )
     notices = []
     for name, settings in sorted(linked.items()):
         rule = repositories[name]
@@ -171,6 +220,17 @@ def plan_notices(workspace, config, cache):
             if match is None:
                 raise ValueError(f"{name} is not a GitHub repository")
             repository = match.group(1)
+            if "commit" not in rule:
+                if not settings.get("release"):
+                    raise ValueError(f"The notice of {name} names no release its {pinned} was resolved for")
+                if settings["release"] != release["tag_name"]:
+                    found = reference_commits(repository, rule, release, github)
+                    if found != {commit}:
+                        raise ValueError(
+                            f"Typesense {release['tag_name']} builds {name} from {pinned} at "
+                            f"{', '.join(sorted(found))}, its notice was reviewed at {commit} "
+                            f"for {settings['release']}"
+                        )
             row |= {"source": f"https://github.com/{repository}", "revision": commit, "files": []}
             for file in files:
                 url = f"https://raw.githubusercontent.com/{repository}/{commit}/{file['path']}"

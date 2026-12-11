@@ -1,5 +1,6 @@
 """Notices of the third-party files the Typesense server compiles from its own tree."""
 
+import ast
 import hashlib
 import io
 import json
@@ -18,9 +19,11 @@ from runtime_packages.tree_notices import (
     compiled,
     credit_digest,
     credits,
+    linked_repositories,
     plan_tree_notices,
     render_tree,
     server_patterns,
+    value_of,
 )
 
 BUILD = """
@@ -210,6 +213,77 @@ class BuildTests(unittest.TestCase):
         ]:
             with self.subTest(build=build), self.assertRaisesRegex(ValueError, error):
                 server_patterns(build, "typesense-server")
+
+
+class LinkedRepositoryTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.archive = Path(temporary.name) / "typesense.tar.gz"
+
+    def walk(self, files, build_files):
+        self.archive.write_bytes(tar_gz(files))
+        return linked_repositories(self.archive, build_files, "typesense-server")
+
+    def test_a_build_expression_is_read_through_names_comprehensions_and_every_branch(self):
+        build = (
+            'HEADERS = ["a.h", "b.h"]\n'
+            'DEPS = ["@one"] + select({":linux": ["@two//:lib"], "//conditions:default": []})\n'
+            'x = ["include/" + header for header in HEADERS]\n'
+            'y = DEPS + glob(["src/*.cc"], exclude = ["src/x.cc"])\n'
+            'z = "@" + "three"\n'
+        )
+        module = ast.parse(build)
+        names = {node.targets[0].id: node.value for node in module.body}
+        self.assertEqual(value_of(names["x"], names, "x"), ["include/a.h", "include/b.h"])
+        self.assertEqual(value_of(names["y"], names, "y"), ["@one", "@two//:lib"])
+        self.assertEqual(value_of(names["z"], names, "z"), "@three")
+        for expression in ['"a" + ["b"]', "UNKNOWN", '[f"{x}" for x in ["a"]]', 'depset(["@x"])']:
+            with self.subTest(expression=expression), self.assertRaisesRegex(ValueError, "computed in a way"):
+                value_of(ast.parse(expression).body[0].value, names, "x")
+
+    def test_the_walk_follows_the_build_files_the_tree_keeps_for_repositories(self):
+        files = {
+            "BUILD": (
+                'cc_library(name = "deps", deps = ["@curl", "@brpc//:brpc", "@abseil//absl/strings:str"])\n'
+                'cc_binary(name = "typesense-server", srcs = [":deps"], deps = select({\n'
+                '    "@platforms//os:linux": ["@elfutils//:libdw"], "//conditions:default": []}))\n'
+                'cc_test(name = "tests", deps = ["@googletest//:gtest"])\n'
+            ),
+            "bazel/curl.BUILD": (
+                'cmake(name = "curl", toolchains = ["@rules_perl//:toolchain"], deps = ["@openssl"])\n'
+            ),
+            "bazel/openssl/BUILD": (
+                'genrule(name = "gen", srcs = ["//:gen.pl"], outs = ["gen.c"])\n'
+                'cc_library(name = "openssl", hdrs = [":gen"], deps = ["//crypto:core"])\n'
+            ),
+            "bazel/abseil.BUILD": 'cc_library(name = "unused", deps = ["@never"])\n',
+        }
+        build_files = {
+            "curl": "//bazel:curl.BUILD",
+            "openssl": "//bazel/openssl:BUILD",
+            "abseil": "//bazel:abseil.BUILD",
+        }
+        # brpc and elfutils keep BUILD files of their own, and a package of abseil other
+        # than its root has its own too: the walk stops at each. A toolchain links nothing,
+        # and a test target is not the server.
+        self.assertEqual(self.walk(files, build_files), {"abseil", "brpc", "curl", "elfutils", "openssl"})
+
+    def test_a_walk_this_reader_cannot_follow_fails(self):
+        for build, build_files, error in [
+            ('cc_binary(name = "server")', {}, "declares no target typesense-server"),
+            ('cc_binary(name = "typesense-server", deps = ["//lib:x"])', {}, "another package"),
+            ('cc_binary(name = "typesense-server", deps = DEPS)', {}, "deps of typesense-server"),
+            ('cc_binary(name = "typesense-server", deps = "@x")', {}, "is no list"),
+            ('cc_binary(name = "typesense-server", deps = ["@x"])', {"x": "@x//:BUILD"}, "outside the tree"),
+            (
+                'cc_binary(name = "typesense-server", deps = ["@x"])',
+                {"x": "//bazel:x.BUILD"},
+                "no bazel/x.BUILD",
+            ),
+        ]:
+            with self.subTest(build=build), self.assertRaisesRegex(ValueError, error):
+                self.walk({"BUILD": build}, build_files)
 
 
 class TreeNoticeTests(unittest.TestCase):
