@@ -8,7 +8,9 @@ lives: a comment of the file itself, a file of the upstream project at a commit,
 notice written in the configuration. It pins the credits of every file it lists, the
 comment lines naming a copyright, a license, an author or another project, and a file
 of the server with credits the configuration does not list, or with other credits than
-those reviewed, fails the plan.
+those reviewed, fails the plan. The same reading follows what the server links into the
+BUILD files the tree keeps for external repositories, which the library notices check
+against their classification.
 """
 
 import ast
@@ -26,6 +28,23 @@ CREDIT = re.compile(
 )
 # The arguments of a BUILD target that bring files or other targets into it.
 INPUTS = ("srcs", "hdrs", "textual_hdrs", "deps")
+# The arguments that name what a target links: lists of labels, then single labels.
+LINKS = (*INPUTS, "implementation_deps", "additional_linker_inputs", "dynamic_deps")
+LINK = ("actual", "malloc")
+# The rules whose links the arguments above name, those of rules_foreign_cc included. A
+# target of another rule or of a macro may link what no argument shows, so reaching one
+# fails the walk.
+RULES = {
+    "alias",
+    "cc_binary",
+    "cc_import",
+    "cc_library",
+    "cmake",
+    "configure_make",
+    "filegroup",
+    "genrule",
+    "make",
+}
 
 
 def comments(text):
@@ -104,16 +123,44 @@ def evaluate(node, path):
     raise ValueError(f"Typesense's BUILD computes the {path} in a way not read here")
 
 
-def server_patterns(build, target):
-    """The paths and glob patterns of the tree that a BUILD target compiles, through its local targets."""
-    targets = {}
-    for node in ast.walk(ast.parse(build)):
+def targets_of(build, owner="Typesense"):
+    """The targets a BUILD file declares by name, and the value of each name it assigns at its top level.
+
+    A name assigned twice, augmented, assigned in pieces or changed through one of its
+    methods, such as `append`, has no value here, so an expression reading it fails.
+    """
+    module = ast.parse(build)
+    targets, constants, changed = {}, {}, set()
+    for node in module.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id in constants:
+                changed.add(node.targets[0].id)
+            constants[node.targets[0].id] = node.value
+    for node in ast.walk(module):
+        stores = []
+        if isinstance(node, ast.Assign) and not (
+            node in module.body and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+        ):
+            stores = node.targets
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            stores = [node.target]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            stores = [node.func.value]
+        changed |= {name.id for store in stores for name in ast.walk(store) if isinstance(name, ast.Name)}
+    constants |= dict.fromkeys(changed)
+    for node in ast.walk(module):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             names = [keyword.value for keyword in node.keywords if keyword.arg == "name"]
             if names and isinstance(names[0], ast.Constant) and isinstance(names[0].value, str):
                 if names[0].value in targets:
-                    raise ValueError(f"Typesense's BUILD declares {names[0].value} twice")
+                    raise ValueError(f"{owner}'s BUILD declares {names[0].value} twice")
                 targets[names[0].value] = node
+    return targets, constants
+
+
+def server_patterns(build, target):
+    """The paths and glob patterns of the tree that a BUILD target compiles, through its local targets."""
+    targets, _ = targets_of(build)
     patterns, seen, pending = set(), set(), [target]
     while pending:
         name = pending.pop()
@@ -157,29 +204,165 @@ def compiled(paths, patterns):
     return sorted(path for path in paths if any(expression.fullmatch(path) for expression in expressions))
 
 
+def tree_reader(archive):
+    """The root of an open Typesense source archive, its files by path and a function reading one."""
+    members = [member for member in archive.getmembers() if member.isfile()]
+    prefixes = {PurePosixPath(member.name).parts[0] for member in members}
+    if len(prefixes) != 1:
+        raise ValueError("The Typesense source archive has no single root")
+    [prefix] = prefixes
+    files = {
+        str(PurePosixPath(*PurePosixPath(member.name).parts[1:])): member
+        for member in members
+        if len(PurePosixPath(member.name).parts) > 1
+    }
+
+    def read(path):
+        if path not in files:
+            raise ValueError(f"The Typesense source archive has no {path}")
+        return archive.extractfile(files[path]).read().decode("utf-8", errors="replace")
+
+    return prefix, files, read
+
+
 def tree_files(source, target):
     """The root of a Typesense source archive and the text of each file `target` compiles."""
     with tarfile.open(source) as archive:
-        members = [member for member in archive.getmembers() if member.isfile()]
-        prefixes = {PurePosixPath(member.name).parts[0] for member in members}
-        if len(prefixes) != 1:
-            raise ValueError("The Typesense source archive has no single root")
-        [prefix] = prefixes
-        files = {
-            str(PurePosixPath(*PurePosixPath(member.name).parts[1:])): member
-            for member in members
-            if len(PurePosixPath(member.name).parts) > 1
-        }
-
-        def read(path):
-            return archive.extractfile(files[path]).read().decode("utf-8", errors="replace")
-
+        prefix, files, read = tree_reader(archive)
         if "BUILD" not in files:
             raise ValueError("The Typesense source archive has no BUILD at its root")
         build = read("BUILD")
         patterns = server_patterns(build, target)
         texts = {path: read(path) for path in compiled(files, patterns)}
     return prefix, texts
+
+
+def value_of(node, names, path):
+    """The value of a BUILD expression made of strings and lists of strings.
+
+    It reads literals, `+`, names assigned at the top level, a comprehension over a list,
+    and every branch of a `select`, a select of strings giving the list of them. A `glob`
+    matches files of the package, never a target, so it stands for no label.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, (ast.List, ast.Tuple)):
+        items = [value_of(element, names, path) for element in node.elts]
+        if all(isinstance(item, str) for item in items):
+            return items
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = value_of(node.left, names, path), value_of(node.right, names, path)
+        if type(left) is type(right):
+            return left + right
+    elif isinstance(node, ast.Name) and names.get(node.id) is not None:
+        return value_of(names[node.id], {**names, node.id: None}, path)
+    elif isinstance(node, ast.ListComp) and len(node.generators) == 1:
+        [generator] = node.generators
+        items = value_of(generator.iter, names, path)
+        if isinstance(generator.target, ast.Name) and not generator.ifs and isinstance(items, list):
+            values = [
+                value_of(node.elt, {**names, generator.target.id: ast.Constant(item)}, path) for item in items
+            ]
+            if all(isinstance(item, str) for item in values):
+                return values
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        if node.func.id == "glob":
+            return []
+        if node.func.id == "select" and len(node.args) == 1 and isinstance(node.args[0], ast.Dict):
+            branches = [value_of(value, names, path) for value in node.args[0].values]
+            if all(isinstance(branch, list) for branch in branches):
+                return [item for branch in branches for item in branch]
+            # A select of single labels, as `actual` takes, stands for each of them.
+            if all(isinstance(branch, str) for branch in branches):
+                return branches
+    raise ValueError(f"The {path} is computed in a way not read here")
+
+
+def label_parts(item):
+    """The repository, package and target of an absolute label, `@repo` naming `@repo//:repo`."""
+    repository, separator, rest = item.removeprefix("@").partition("//")
+    if not separator:
+        return repository, "", repository
+    package, colon, target = rest.partition(":")
+    return repository, package, target if colon else package.rsplit("/", 1)[-1]
+
+
+def build_file_path(label):
+    """The path in the tree of a BUILD file the WORKSPACE gives a repository, such as `//bazel:zlib.BUILD`."""
+    label = label.removeprefix("@") if label.startswith("@//") else label
+    if not label.startswith("//") or ":" not in label:
+        raise ValueError(f"The WORKSPACE names a BUILD file outside the tree: {label}")
+    package, _, name = label[2:].partition(":")
+    return str(PurePosixPath(package, name))
+
+
+def build_of(repository, rule, read):
+    """The BUILD the WORKSPACE gives a repository: a file of the tree or the text of its rule."""
+    if "build_file" in rule and "build_file_content" in rule:
+        raise ValueError(f"The WORKSPACE gives {repository} a BUILD file and a BUILD content")
+    if "build_file_content" in rule:
+        return rule["build_file_content"]
+    return read(build_file_path(rule["build_file"]))
+
+
+def linked_repositories(source, builds, target):
+    """The external repositories that `target` links as far as the BUILD files of the tree show.
+
+    The walk starts at `target` in the tree's BUILD and follows each label of what a target
+    links, every branch of a `select` included, into the BUILD the WORKSPACE gives a
+    repository: `builds` holds, by repository name, the rule naming its `build_file` in the
+    tree or its `build_file_content`. A repository built from a BUILD file of its own, or a
+    package of its own, ends the walk there: what it links in turn is not seen here.
+    """
+    reached, seen, pending, parsed = set(), set(), [("", target)], {}
+    with tarfile.open(source) as archive:
+        _, _, read = tree_reader(archive)
+        while pending:
+            repository, name = pending.pop()
+            if (repository, name) in seen:
+                continue
+            seen.add((repository, name))
+            if repository:
+                reached.add(repository)
+                # A package of the repository other than its root has a BUILD file of its own.
+                if repository not in builds or name is None:
+                    continue
+            if repository not in parsed:
+                build = build_of(repository, builds[repository], read) if repository else read("BUILD")
+                parsed[repository] = targets_of(build, repository or "Typesense")
+            targets, constants = parsed[repository]
+            if name not in targets:
+                if (repository, name) == ("", target):
+                    raise ValueError(f"Typesense's BUILD declares no target {name}")
+                # A label that names no target names a file of the package.
+                continue
+            owner = f"the BUILD of {repository or 'Typesense'}"
+            if (rule := targets[name].func.id) not in RULES:
+                raise ValueError(f"{name} in {owner} is a {rule}, whose links are not read here")
+            for keyword in targets[name].keywords:
+                if keyword.arg not in LINKS + LINK:
+                    continue
+                where = f"{keyword.arg} of {name} in {owner}"
+                items = value_of(keyword.value, constants, where)
+                if isinstance(items, str) and keyword.arg in LINK:
+                    items = [items]
+                if not isinstance(items, list):
+                    raise ValueError(f"The {where} is no list")
+                for item in items:
+                    if item.startswith("//external:"):
+                        raise ValueError(f"The {where} binds through {item}, which is not read here")
+                    if item.startswith("@"):
+                        other, package, other_target = label_parts(item)
+                        pending.append((other, other_target) if not package else (other, None))
+                    elif item.startswith("//"):
+                        _, package, other_target = label_parts(f"@{repository}{item}")
+                        if package and not repository:
+                            raise ValueError(f"{name} depends on another package of the tree: {item}")
+                        if not package:
+                            pending.append((repository, other_target))
+                    elif item.startswith(":") or item in targets:
+                        pending.append((repository, item.removeprefix(":")))
+    return reached
 
 
 def text_of(text, indexes, path):

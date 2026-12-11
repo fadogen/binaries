@@ -12,7 +12,7 @@ from native_packages.planning import archive_name, fingerprint, identity
 
 from .bazel import CONFIG as LIBRARY_NOTICES
 from .bazel import configuration as library_configuration
-from .bazel import for_target, mirrored_sources, plan_notices, workspace_of
+from .bazel import for_target, mirrored_sources, plan_notices
 from .crates import CONFIG as CRATE_NOTICES
 from .crates import mirrored_crates
 from .sources import (
@@ -187,7 +187,7 @@ def plan(config, cache, *, tools=None):
                     )
                     [tree] = declared[release["tag_name"]]
                     notices[release["tag_name"]] = (
-                        plan_notices(workspace_of(cache.content(tree)), library_configuration(), cache),
+                        plan_notices(cache.content(tree), library_configuration(), cache, release, get_json),
                         plan_tree_notices(tree, cache.content(tree), library_configuration(), cache),
                     )
                     mirrored[release["tag_name"]] = mirrored_sources(notices[release["tag_name"]][0], cache)

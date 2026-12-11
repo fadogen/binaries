@@ -31,13 +31,29 @@ concurrency group, described with the
   from the hashed tag archive, and `typesense-notices.json` classifies each of its
   repositories as linked into the server or used by the build alone, after the
   `BUILD` files of the tag. A repository the file does not name, or one it names
-  that the `WORKSPACE` no longer declares, fails the plan. Each linked repository
-  records the pin it was reviewed at, its SPDX license and its license files: a
-  moved pin fails the plan until the new revision is reviewed. A Git repository
-  gives its files from raw GitHub URLs at the pinned commit, and a tag or branch
-  pin names the commit it was reviewed at, the head of the branch on the release
-  date for a branch. An archive gives them from its own bytes, checked against
-  the `WORKSPACE` checksum, trying each mirror in turn as Bazel does. A library
+  that the `WORKSPACE` no longer declares, fails the plan. The plan also walks the
+  build from the `typesense-server` target through the tag's `BUILD` and the
+  `BUILD` the `WORKSPACE` gives each repository, a `build_file` of the tree or a
+  `build_file_content`, following what each target links in every branch of a
+  `select`, aliases and allocators included. A rule or macro it does not know, a
+  list changed after its assignment or a label bound through `//external` fails
+  the plan rather than going unread. A repository it reaches must be classified
+  as linked: one listed as build-only, or one the `WORKSPACE` does not declare,
+  fails the plan. A repository built from a `BUILD` file of its own ends the
+  walk, so what it links in turn rests on the review. Each linked repository
+  records the pin it was
+  reviewed at, its SPDX license and its license files: a moved pin fails the plan
+  until the new revision is reviewed. A Git repository gives its files from raw
+  GitHub URLs at the pinned commit. A tag or branch pin names the commit it was
+  reviewed at, the head of the branch on the release date for a branch, and the
+  Typesense `release` it was resolved for. Planning another release resolves the
+  pin again through the GitHub API: a tag must still name that commit, and a
+  branch must name it as its newest commit both at the date of the release's
+  commit and at its publication, the build having run between the two. Any other
+  commit, or a branch the repository no longer has, fails the plan until the pin
+  is reviewed for the new release. An archive gives the license files from its own
+  bytes, checked against the `WORKSPACE` checksum, trying each mirror in turn as
+  Bazel does. A library
   that keeps its license in the comment opening a source file names that file
   with `comment`. The builder writes `THIRD_PARTY.md` beside `LICENSE`, the
   repositories of the target's platform only, and qualification checks it lists
