@@ -41,9 +41,10 @@ concurrency group, described with the
   that keeps its license in the comment opening a source file names that file
   with `comment`. The builder writes `THIRD_PARTY.md` beside `LICENSE`, the
   repositories of the target's platform only, and qualification checks it lists
-  libraries. The notices are those each repository ships: a component it vendors
-  without listing in its own license files is not covered, nor are the
-  third-party files inside the Typesense tree itself.
+  libraries. A linked library under a copyleft license also adds its source to the
+  mirrored corresponding sources. The notices are those each repository ships: a
+  component it vendors without listing in its own license files is not covered,
+  nor are the third-party files inside the Typesense tree itself.
 - vp, the vite-plus command, comes from the platform package npm publishes for
   each target, `@voidzero-dev/vite-plus-cli-<platform>`, at the version npm tags
   `latest` for `vite-plus`. The plan refuses a version that is not X.Y.Z, a

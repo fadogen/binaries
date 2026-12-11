@@ -17,6 +17,8 @@ import textwrap
 import zipfile
 from pathlib import Path, PurePosixPath
 
+from native_packages.copyleft import copyleft, source
+
 CONFIG = Path(__file__).resolve().parents[2] / "config/typesense-notices.json"
 
 GIT_RULES = {"git_repository", "new_git_repository"}
@@ -200,6 +202,24 @@ def plan_notices(workspace, config, cache):
             raise ValueError(f"{name} is a single file, which no library is")
         notices.append(row)
     return notices
+
+
+def mirrored_sources(notices, cache):
+    """The corresponding source of each copyleft library, by repository name.
+
+    An archive is the one the WORKSPACE checksums. A Git repository is the GitHub
+    archive of its pinned commit, hashed here like the tag archive of Typesense.
+    """
+    sources = {}
+    for row in notices:
+        if not copyleft(row["license"], row["name"]):
+            continue
+        if "archive" in row:
+            sources[row["name"]] = source(row["name"], row["archive"]["url"], row["archive"]["sha256"])
+        else:
+            url = f"{row['source']}/archive/{row['revision']}.tar.gz"
+            sources[row["name"]] = source(row["name"], url, cache.source(url)["sha256"])
+    return sources
 
 
 def for_target(notices, os_name):
