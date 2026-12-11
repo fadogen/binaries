@@ -128,6 +128,7 @@ def wait_ready(process, check):
 
 
 def typesense(harness, package):
+    library_notice(harness)
     executable = harness.root / "typesense-server"
     data = harness.scratch / "search data"
     data.mkdir()
@@ -162,6 +163,14 @@ def typesense(harness, package):
         found = http(url + "/collections/books/documents/search?q=relocation&query_by=title", headers=headers)
         require(found["found"] == 1 and found["hits"][0]["document"]["id"] == "1")
         harness.stop(process)
+
+
+def library_notice(harness):
+    """Typesense carries the notice of the libraries it links, each with its license files."""
+    notice = harness.root / "THIRD_PARTY.md"
+    require(notice.is_file(), "Typesense has no notice of the libraries it links")
+    text = notice.read_text()
+    require("\n- License: " in text and "````text\n" in text, "The library notice lists no library")
 
 
 def crate_notice(harness):

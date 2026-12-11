@@ -26,6 +26,24 @@ concurrency group, described with the
   `LICENSE` at the package root. A plan without it is refused. Its corresponding
   source is the GitHub archive of the release tag, hashed at plan time and mirrored
   on binaries.fadogen.app. Composer and Reverb declare MIT in `runtimes.json`.
+- Typesense links the libraries that the Bazel `WORKSPACE` of its release tag
+  declares, and publishes none of their notices. The plan reads that `WORKSPACE`
+  from the hashed tag archive, and `typesense-notices.json` classifies each of its
+  repositories as linked into the server or used by the build alone, after the
+  `BUILD` files of the tag. A repository the file does not name, or one it names
+  that the `WORKSPACE` no longer declares, fails the plan. Each linked repository
+  records the pin it was reviewed at, its SPDX license and its license files: a
+  moved pin fails the plan until the new revision is reviewed. A Git repository
+  gives its files from raw GitHub URLs at the pinned commit, and a tag or branch
+  pin names the commit it was reviewed at, the head of the branch on the release
+  date for a branch. An archive gives them from its own bytes, checked against
+  the `WORKSPACE` checksum, trying each mirror in turn as Bazel does. A library
+  that keeps its license in the comment opening a source file names that file
+  with `comment`. The builder writes `THIRD_PARTY.md` beside `LICENSE`, the
+  repositories of the target's platform only, and qualification checks it lists
+  libraries. The notices are those each repository ships: a component it vendors
+  without listing in its own license files is not covered, nor are the
+  third-party files inside the Typesense tree itself.
 - vp, the vite-plus command, comes from the platform package npm publishes for
   each target, `@voidzero-dev/vite-plus-cli-<platform>`, at the version npm tags
   `latest` for `vite-plus`. The plan refuses a version that is not X.Y.Z, a
