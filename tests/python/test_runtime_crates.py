@@ -60,6 +60,7 @@ def report(tree, rows=None):
         "licenses": [
             {
                 "name": "MIT License",
+                "id": "MIT",
                 "text": "Permission is hereby granted\n",
                 "used_by": [{"crate": package} for package in packages],
             }
@@ -237,6 +238,104 @@ class GenerateTests(unittest.TestCase):
             crates.generate(
                 Path(temporary) / "source", {}, "linux", "x86_64", "vp", Path(temporary) / "notice"
             )
+
+
+class CopyleftCrateTests(unittest.TestCase):
+    def agpl_report(self, tree, rows):
+        document = report(tree, rows)
+        document["licenses"].append(
+            {
+                "name": "GNU Affero General Public License v3.0 only",
+                "id": "AGPL-3.0-only",
+                "text": "GNU AFFERO GENERAL PUBLIC LICENSE\n",
+                "used_by": [{"crate": row} for row in rows],
+            }
+        )
+        return document
+
+    def test_a_copyleft_crate_from_crates_io_needs_its_source_mirrored(self):
+        rows = [
+            {"name": "kuska-handshake", "version": "0.2.0", "source": REGISTRY},
+            {"name": "garage_util", "version": "2.6.0", "source": None},
+        ]
+        document = self.agpl_report("/tree", rows)
+        self.assertEqual(crates.unmirrored_copyleft(document, []), ["kuska-handshake 0.2.0"])
+        self.assertEqual(crates.unmirrored_copyleft(document, ["kuska-handshake"]), [])
+        self.assertEqual(crates.unmirrored_copyleft(report("/tree"), []), [])
+        del document["licenses"][0]["id"]
+        with self.assertRaisesRegex(ValueError, "no SPDX id for MIT License"):
+            crates.unmirrored_copyleft(document, ["kuska-handshake"])
+
+    def test_the_build_refuses_a_copyleft_crate_the_plan_does_not_mirror(self):
+        rows = [{"name": "serde", "version": "1.0.228", "source": REGISTRY}]
+
+        def run(command, *, check, cwd=None, env=None):
+            command = list(map(str, command))
+            output = Path(command[command.index("--output-file") + 1])
+            output.write_text(json.dumps(self.agpl_report(cwd, rows)))
+
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.tar.gz"
+            source.write_bytes(source_archive({"Cargo.toml": WORKSPACE, "Cargo.lock": LOCK}))
+            with (
+                patch("runtime_packages.crates.shutil.which", return_value="cargo-about"),
+                patch("runtime_packages.crates.subprocess.run", side_effect=run),
+                self.assertRaisesRegex(
+                    ValueError, "Copyleft crates without a mirrored source: serde 1.0.228"
+                ),
+            ):
+                crates.generate(
+                    source,
+                    {"manifest": "src/garage/Cargo.toml"},
+                    "linux",
+                    "x86_64",
+                    "garage",
+                    Path(temporary) / "n",
+                )
+
+    def test_the_plan_mirrors_each_named_crate_at_the_version_and_checksum_of_the_lock(self):
+        crate = b"kuska-handshake crate"
+        checksum = hashlib.sha256(crate).hexdigest()
+        lock = f"""version = 4
+
+[[package]]
+name = "kuska-handshake"
+version = "0.2.0"
+source = "{REGISTRY}"
+checksum = "{checksum}"
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = SourceCache(temporary)
+            tree = cache.directory / f"{'a' * 64}.tar.gz"
+            tree.write_bytes(source_archive({"Cargo.lock": lock}))
+            requested = []
+
+            def source(url, *, expected=None):
+                requested.append((url, expected))
+                return {"url": url, "sha256": checksum}
+
+            cache.source = source
+            settings = {"mirrored": ["kuska-handshake"], "url": "tree", "sha256": "a" * 64}
+            [mirrored] = crates.mirrored_crates(settings, cache)
+            url = "https://static.crates.io/crates/kuska-handshake/kuska-handshake-0.2.0.crate"
+            self.assertEqual(requested, [(url, checksum)])
+            self.assertEqual(
+                mirrored,
+                {
+                    "name": "kuska-handshake",
+                    "file": "kuska-handshake-0.2.0.crate",
+                    "upstream": url,
+                    "sha256": checksum,
+                    "version": "0.2.0",
+                },
+            )
+            self.assertEqual(crates.mirrored_crates({"url": "tree", "sha256": "a" * 64}, cache), [])
+            with self.assertRaisesRegex(ValueError, "no single serde from crates.io"):
+                crates.mirrored_crates(settings | {"mirrored": ["serde"]}, cache)
+
+    def test_garage_mirrors_the_agpl_crate_it_links_from_crates_io(self):
+        self.assertEqual(read_json(CONFIG)["crates"]["garage"]["mirrored"], ["kuska-handshake"])
+        self.assertNotIn("mirrored", read_json(CONFIG)["crates"]["vp"])
 
 
 class PlanTests(unittest.TestCase):

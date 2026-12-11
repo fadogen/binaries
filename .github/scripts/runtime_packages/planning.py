@@ -6,14 +6,15 @@ from urllib.request import urlopen
 
 from native_packages.build import packager_digest as native_packager_digest
 from native_packages.common import digest, file_digest
-from native_packages.copyleft import HomebrewSources, copyleft, source
+from native_packages.copyleft import HomebrewSources, copyleft, source, unique
 from native_packages.homebrew import FormulaAPI, version_key
 from native_packages.planning import archive_name, fingerprint, identity
 
 from .bazel import CONFIG as LIBRARY_NOTICES
 from .bazel import configuration as library_configuration
-from .bazel import for_target, plan_notices, workspace_of
+from .bazel import for_target, mirrored_sources, plan_notices, workspace_of
 from .crates import CONFIG as CRATE_NOTICES
+from .crates import mirrored_crates
 from .sources import (
     SourceCache,
     composer_release,
@@ -110,9 +111,9 @@ def plan(config, cache, *, tools=None):
     for tool in config["tools"]:
         if tool not in {"garage", "sshpass"} and not isinstance(licenses.get(tool), str):
             raise ValueError(f"No license declared for {tool} in the runtime configuration")
-    packages, declared, notices = [], {}, {}
+    packages, declared, notices, mirrored = [], {}, {}, {}
     for tool in tools:
-        crates = None
+        crates, crate_sources = None, []
         universal = tool in {"composer", "reverb"}
         targets = [{"os": "any", "arch": "any", "runner": "ubuntu-24.04"}] if universal else config["targets"]
         if tool == "sshpass":
@@ -130,6 +131,7 @@ def plan(config, cache, *, tools=None):
                 version=vp_version if tool == "vp" else None,
                 formula=api.get(tool) if tool == "garage" else None,
             )
+            crate_sources = mirrored_crates(crates, cache)
         for target in targets:
             package = {"service": tool, **target, "packager": packager_digest()}
             if tool in {"garage", "sshpass"}:
@@ -140,7 +142,9 @@ def plan(config, cache, *, tools=None):
                     formula=tool,
                     version=formula["versions"]["stable"],
                     components=components,
-                    corresponding_sources=homebrew_sources.closure(components, target["tags"]),
+                    corresponding_sources=unique(
+                        [*homebrew_sources.closure(components, target["tags"]), *crate_sources]
+                    ),
                 )
             elif tool == "composer":
                 component = composer_source(cache)
@@ -186,10 +190,21 @@ def plan(config, cache, *, tools=None):
                         plan_notices(workspace_of(cache.content(tree)), library_configuration(), cache),
                         plan_tree_notices(tree, cache.content(tree), library_configuration(), cache),
                     )
+                    mirrored[release["tag_name"]] = mirrored_sources(notices[release["tag_name"]][0], cache)
                 libraries, files = notices[release["tag_name"]]
-                package["corresponding_sources"] = declared[release["tag_name"]]
                 package["notices"] = for_target(libraries, target["os"])
                 package["tree_notices"] = files
+                linked_sources = mirrored[release["tag_name"]]
+                package["corresponding_sources"] = unique(
+                    [
+                        *declared[release["tag_name"]],
+                        *[
+                            linked_sources[row["name"]]
+                            for row in package["notices"]
+                            if row["name"] in linked_sources
+                        ],
+                    ]
+                )
             else:
                 repository = config["reverb_repository"]
                 commit = get_json(f"https://api.github.com/repos/{repository}/commits/main")["sha"]

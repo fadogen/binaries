@@ -17,6 +17,8 @@ import textwrap
 import tomllib
 from pathlib import Path
 
+from native_packages.copyleft import copyleft, source
+
 CONFIG = Path(__file__).resolve().parents[2] / "config/crate-notices.toml"
 
 TRIPLES = {
@@ -76,6 +78,57 @@ def configuration(accepted):
     if len(pattern.findall(text)) != 1:
         raise ValueError("The crate notice configuration must hold one accepted list")
     return pattern.sub("accepted = " + json.dumps(merged), text)
+
+
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def cargo_lock(archive):
+    """The Cargo.lock at the root of a source archive."""
+    with tarfile.open(archive) as compressed:
+        members = [
+            member for member in compressed.getmembers() if Path(member.name).parts[1:] == ("Cargo.lock",)
+        ]
+        if len(members) != 1 or not members[0].isfile():
+            raise ValueError("The crate source archive has no single Cargo.lock at its root")
+        return compressed.extractfile(members[0]).read().decode()
+
+
+def mirrored_crates(crates, cache):
+    """The crates.io archive of each copyleft crate a Rust runtime names, at the version its Cargo.lock pins.
+
+    The crates of the tree itself are inside its own source archive; a crate from
+    crates.io is not, and its archive is checked against the checksum the lock records.
+    """
+    names = crates.get("mirrored", [])
+    if not names:
+        return []
+    packages = tomllib.loads(cargo_lock(cache.content(crates))).get("package", [])
+    sources = []
+    for name in names:
+        pinned = [row for row in packages if row["name"] == name and row.get("source") == CRATES_IO]
+        if len(pinned) != 1 or not re.fullmatch(r"[a-f0-9]{64}", pinned[0].get("checksum", "")):
+            raise ValueError(f"Cargo.lock pins no single {name} from crates.io with a checksum")
+        version = pinned[0]["version"]
+        url = f"https://static.crates.io/crates/{name}/{name}-{version}.crate"
+        planned = cache.source(url, expected=pinned[0]["checksum"])
+        sources.append(source(name, url, planned["sha256"]) | {"version": version})
+    return sources
+
+
+def unmirrored_copyleft(report, mirrored):
+    """The crates.io crates of a cargo-about report under a copyleft license whose source the plan does not mirror."""
+    missing = set()
+    for license in report["licenses"]:
+        if "id" not in license:
+            raise ValueError(f"cargo-about names no SPDX id for {license.get('name')}")
+        if not copyleft(license["id"], license["id"]):
+            continue
+        for row in license["used_by"]:
+            crate = row["crate"]
+            if crate.get("source") is not None and crate["name"] not in mirrored:
+                missing.add(f"{crate['name']} {crate['version']}")
+    return sorted(missing)
 
 
 def checked(report, lock, tree):
@@ -183,4 +236,6 @@ def generate(source, crates, os_name, arch, title, destination):
         subprocess.run(command, cwd=tree, env=environment, check=True)
         document = json.loads(report.read_text())
         checked(document, lock, tree)
+        if missing := unmirrored_copyleft(document, crates.get("mirrored", [])):
+            raise ValueError(f"Copyleft crates without a mirrored source: {', '.join(missing)}")
         destination.write_text(render(document, title, target))

@@ -151,6 +151,16 @@ publishes for the same version keeps Homebrew's checksum; any other is hashed at
 time. Libraries a vendor bundles inside its archive, such as those of EnterpriseDB's
 PostgreSQL build, are not examined.
 
+Two runtimes link copyleft libraries that their own source does not hold. Typesense
+links the libraries its Bazel `WORKSPACE` declares, which its library notice reviews,
+see [runtime packaging](runtime-packaging.md). Each linked library whose reviewed
+license is copyleft adds its source on the platforms that link it: the archive the
+`WORKSPACE` checksums, or the GitHub archive of the pinned commit, hashed at plan
+time. Garage links crates from crates.io beside its own. `runtimes.json` names the
+copyleft ones under `mirrored`, and the plan adds each crate archive at the version
+and checksum its Cargo.lock pins. The build fails when cargo-about reports a crate
+from crates.io under a copyleft license that list does not name.
+
 Sources stay out of the package fingerprint, so naming them rebuilds nothing.
 Publication lists them on every catalogue entry built from the plan's inputs, rebuilt
 or not, as `sources`, a list of `{ "name", "url", "sha256" }`: `name` is the

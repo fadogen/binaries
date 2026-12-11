@@ -41,8 +41,9 @@ concurrency group, described with the
   that keeps its license in the comment opening a source file names that file
   with `comment`. The builder writes `THIRD_PARTY.md` beside `LICENSE`, the
   repositories of the target's platform only, and qualification checks it lists
-  libraries. The notices are those each repository ships: a component it vendors
-  without listing in its own license files is not covered.
+  libraries. A linked library under a copyleft license also adds its source to the
+  mirrored corresponding sources. The notices are those each repository ships: a
+  component it vendors without listing in its own license files is not covered.
 - The Typesense server also compiles third-party code kept in its own tree. The
   plan reads the tag's `BUILD` from the same archive and follows the
   `typesense-server` target through its local targets, every branch of a
