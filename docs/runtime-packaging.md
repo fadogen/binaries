@@ -123,14 +123,18 @@ concurrency group, described with the
   tools come prebuilt: pkg-config, and Zig on Linux, which SPC's doctor installs
   into the workspace from its recipes.
   A fix SPC has merged but not yet released reaches the build through
+  `spc.fixes` in `php.json`. Its `sources` pin the release of each library whose
+  SPC recipe resolves an older one: the plan hashes the archive, SPC downloads it
+  from that URL like php-src, and the lock records the pinned version, which the
+  stale report reads. A recipe whose build must change too has a class in
   `.github/config/spc-registry`, a registry every SPC command loads after SPC's
-  own through `SPC_REGISTRIES`. Each recipe there replaces SPC's whole recipe of
-  that library, and a pinned archive names its version, which the lock and the
-  stale report read. `spc.registry` in `php.json` names the SPC release the
-  registry was written for: the plan refuses another, so raising `spc.version`
-  means removing each recipe the new release ships, then the registry once none
-  is left. For SPC 3.0.0 it carries ICU's current release, unixODBC 2.3.14 and
-  SQLite 3.55.0 with the autosetup build of SPC's v3 branch.
+  own through `SPC_REGISTRIES`. SPC 3.0.0 takes only builds from it: every
+  download is settled before an outside registry loads. `spc.fixes.release` names
+  the SPC release the fixes were written for: the plan refuses another, so
+  raising `spc.version` means removing each fix the new release ships, then
+  `spc.fixes` and the registry once none is left. For SPC 3.0.0 they pin ICU
+  79.1, unixODBC 2.3.14 and SQLite 3.55.0, and build SQLite with the autosetup
+  arguments of SPC's v3 branch.
   Preparation runs the doctor, then the downloads, then reads SPC's download lock,
   `downloads/.cache.json`. The snapshot records each artifact's kind, version and
   bytes, checked against the hash SPC locked. Each artifact must come from the

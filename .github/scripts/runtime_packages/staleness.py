@@ -116,8 +116,9 @@ def issue_body(row):
             "static-php-cli chooses this version: its recipe pins it, or its pattern misses the newer "
             "release. Publication is not blocked, so PHP's own releases keep shipping.",
             "Check whether a newer static-php-cli release resolves it, then raise `spc.version` in "
-            "`.github/config/php.json`. If the gap is intended, close this issue: it is opened once "
-            "for each pair of versions.",
+            "`.github/config/php.json`. Until one does, `spc.fixes.sources` there can pin the newer "
+            "release. If the gap is intended, close this issue: it is opened once for each pair of "
+            "versions.",
         ]
     )
 

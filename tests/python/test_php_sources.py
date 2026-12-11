@@ -178,7 +178,8 @@ class SourceTests(unittest.TestCase):
             write_json(
                 downloads / ".cache.json",
                 {
-                    "php-src": {"source": archive("php-8.5.10.tar.xz", None), "binary": []},
+                    # Preparation locks the planned version of each pinned source.
+                    "php-src": {"source": archive("php-8.5.10.tar.xz", "8.5.10"), "binary": []},
                     "curl": {"source": archive("curl-8.23.0.tar.xz", "curl-8_23_0"), "binary": []},
                     "libaom": {
                         "source": {

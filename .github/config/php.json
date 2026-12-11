@@ -87,7 +87,23 @@
   },
   "spc": {
     "version": "3.0.0",
-    "registry": "3.0.0",
+    "fixes": {
+      "release": "3.0.0",
+      "sources": {
+        "icu": {
+          "version": "79.1",
+          "url": "https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz"
+        },
+        "sqlite": {
+          "version": "3.55.0",
+          "url": "https://www.sqlite.org/2026/sqlite-autoconf-3550000.tar.gz"
+        },
+        "unixodbc": {
+          "version": "2.3.14",
+          "url": "https://www.unixodbc.org/unixODBC-2.3.14.tar.gz"
+        }
+      }
+    },
     "assets": {
       "spc-linux-aarch64.tar.gz": {
         "url": "https://github.com/crazywhalecc/static-php-cli/releases/download/3.0.0/spc-linux-aarch64.tar.gz",
