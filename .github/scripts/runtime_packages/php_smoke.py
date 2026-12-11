@@ -264,6 +264,9 @@ def frankenphp_environment(harness, package):
         "XDG_CONFIG_HOME": str(harness.scratch / "config"),
         "XDG_DATA_HOME": str(harness.scratch / "data"),
     }
+    if package["os"] == "windows":
+        # Caddy keeps its configuration and data under the AppData of Windows.
+        environment["APPDATA"] = str(harness.scratch / "appdata")
     return environment, loaded
 
 
@@ -289,7 +292,7 @@ def frankenphp(harness, package):
     publication compares with those of the PHP package of the same branch and
     target.
     """
-    binary = harness.root / "frankenphp"
+    binary = harness.root / ("frankenphp.exe" if package["os"] == "windows" else "frankenphp")
     environment, loaded = frankenphp_environment(harness, package)
     require(
         f"FrankenPHP v{package['frankenphp']} PHP {package['version']} Caddy"

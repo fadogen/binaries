@@ -227,7 +227,34 @@ concurrency group, described with the
   FrankenPHP whose modules differ from those of its PHP less `without`, built in
   the same run or else published, and keeps its previous record. A PHP that leaves its published
   FrankenPHP behind is published. Both cases fail the publication job, which names
-  them. Windows has no FrankenPHP package: Fadogen's native PHP there is NTS.
+  them.
+- On Windows, FrankenPHP is built beside each PHP package, one per branch, the
+  way FrankenPHP's own Windows release is built, with engine `go`. Go compiles
+  FrankenPHP's main package from its newest stable release, at or above
+  `minimum`, against the thread-safe x64 ZIP and devel pack that windows.php.net
+  publishes for the version of the PHP package, the same release built from the
+  same sources and DLLs as its NTS ZIP: the plan refuses a thread-safe build of
+  another version or compiler. It takes the thread-safe builds of the PECL DLLs
+  the PHP package carries, and names in `without` each one not published yet,
+  the latest stable Go from go.dev, Brotli and pthreads from vcpkg at the
+  baseline of FrankenPHP's `vcpkg.json`, with the pkgconf cgo asks for Brotli's
+  flags from the same vcpkg, and clang and lld of Visual Studio. PHP 8.3's
+  `zend_call_stack.h` gets the `intrin.h` include PHP 8.4 added, as clang refuses
+  the intrinsic it calls undeclared, and its `zend_portability.h` gives clang the
+  `__vectorcall` of `ZEND_FASTCALL`, as 8.4's does, the convention under which
+  `php8ts.dll` exports those functions. The objects of the CLI SAPI leave a copy of `php8embed.lib`,
+  which Visual Studio 2026 packs ship as bitcode lld cannot read. When the symbol
+  table of what remains still names PHP's thread-local cache pointer, which
+  `php_embed.obj` defines before PHP 8.6, the definition FrankenPHP adds for 8.6
+  is taken out of `frankenphp.c`. The tags
+  `nomercure,novulcain,nowatcher` keep Mercure and Vulcain out, as on Unix, and
+  the watcher library, which Fadogen's own watcher replaces. The archive holds
+  `frankenphp.exe` beside the thread-safe PHP, less its executables, which would
+  shadow the native `php` on the PATH of the server, and less what only a build
+  links. FrankenPHP's Brotli DLLs replace PHP's, as in FrankenPHP's release.
+  `license/` holds the texts of FrankenPHP, of the vcpkg ports and, as on Unix,
+  of Go and its modules. Qualification and publication are those of the Unix
+  FrankenPHP, against the modules of the Windows PHP of the branch.
 - Windows PHP keeps the official NTS x64 ZIP. The manifest determines its compiler
   ABI; Xdebug and Redis versions and bytes are included in the fingerprint. Their
   publishers build the DLLs of a new PHP branch after its release, so a DLL may be

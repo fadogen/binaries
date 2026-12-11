@@ -203,7 +203,7 @@ def main():
                     keychain=args.keychain,
                 )
             else:
-                result = build_windows(package, directory, args.cache)
+                result = build_windows(package, directory, args.cache, args.workspace)
         else:
             result = build(
                 package, directory, args.cache, signing_identity=args.signing_identity, keychain=args.keychain

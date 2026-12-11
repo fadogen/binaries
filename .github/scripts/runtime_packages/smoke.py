@@ -462,6 +462,6 @@ def verify(package, receipt, output):
             harness.close()
     require(file_digest(archive) == receipt["sha256"], "Archive changed during qualification")
     write_json(evidence / "result.json", {"passed": True, "sha256": receipt["sha256"], "relocated": True})
-    # A compiled package records the modules its CLI loaded, which publication compares.
-    loaded = {"modules": modules} if modules is not None and package.get("engine") == "spc" else {}
+    # A PHP or FrankenPHP package records the modules its CLI loaded, which publication compares.
+    loaded = {"modules": modules} if modules is not None else {}
     return receipt | {"verified_sha256": receipt["sha256"]} | loaded
