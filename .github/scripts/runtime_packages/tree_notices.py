@@ -28,8 +28,23 @@ CREDIT = re.compile(
 )
 # The arguments of a BUILD target that bring files or other targets into it.
 INPUTS = ("srcs", "hdrs", "textual_hdrs", "deps")
-# The arguments that name what a C or C++ target links, `deps` of rules_foreign_cc included.
-LINKS = (*INPUTS, "implementation_deps")
+# The arguments that name what a target links: lists of labels, then single labels.
+LINKS = (*INPUTS, "implementation_deps", "additional_linker_inputs", "dynamic_deps")
+LINK = ("actual", "malloc")
+# The rules whose links the arguments above name, those of rules_foreign_cc included. A
+# target of another rule or of a macro may link what no argument shows, so reaching one
+# fails the walk.
+RULES = {
+    "alias",
+    "cc_binary",
+    "cc_import",
+    "cc_library",
+    "cmake",
+    "configure_make",
+    "filegroup",
+    "genrule",
+    "make",
+}
 
 
 def comments(text):
@@ -109,12 +124,30 @@ def evaluate(node, path):
 
 
 def targets_of(build, owner="Typesense"):
-    """The targets a BUILD file declares by name, and the values it assigns to names at its top level."""
+    """The targets a BUILD file declares by name, and the value of each name it assigns at its top level.
+
+    A name assigned twice, augmented, assigned in pieces or changed through one of its
+    methods, such as `append`, has no value here, so an expression reading it fails.
+    """
     module = ast.parse(build)
-    targets, constants = {}, {}
+    targets, constants, changed = {}, {}, set()
     for node in module.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if node.targets[0].id in constants:
+                changed.add(node.targets[0].id)
             constants[node.targets[0].id] = node.value
+    for node in ast.walk(module):
+        stores = []
+        if isinstance(node, ast.Assign) and not (
+            node in module.body and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+        ):
+            stores = node.targets
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            stores = [node.target]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            stores = [node.func.value]
+        changed |= {name.id for store in stores for name in ast.walk(store) if isinstance(name, ast.Name)}
+    constants |= dict.fromkeys(changed)
     for node in ast.walk(module):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             names = [keyword.value for keyword in node.keywords if keyword.arg == "name"]
@@ -208,8 +241,8 @@ def value_of(node, names, path):
     """The value of a BUILD expression made of strings and lists of strings.
 
     It reads literals, `+`, names assigned at the top level, a comprehension over a list,
-    and every branch of a `select`. A `glob` matches files of the package, never a target,
-    so it stands for no label.
+    and every branch of a `select`, a select of strings giving the list of them. A `glob`
+    matches files of the package, never a target, so it stands for no label.
     """
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
@@ -239,6 +272,9 @@ def value_of(node, names, path):
             branches = [value_of(value, names, path) for value in node.args[0].values]
             if all(isinstance(branch, list) for branch in branches):
                 return [item for branch in branches for item in branch]
+            # A select of single labels, as `actual` takes, stands for each of them.
+            if all(isinstance(branch, str) for branch in branches):
+                return branches
     raise ValueError(f"The {path} is computed in a way not read here")
 
 
@@ -253,24 +289,34 @@ def label_parts(item):
 
 def build_file_path(label):
     """The path in the tree of a BUILD file the WORKSPACE gives a repository, such as `//bazel:zlib.BUILD`."""
+    label = label.removeprefix("@") if label.startswith("@//") else label
     if not label.startswith("//") or ":" not in label:
         raise ValueError(f"The WORKSPACE names a BUILD file outside the tree: {label}")
     package, _, name = label[2:].partition(":")
     return str(PurePosixPath(package, name))
 
 
-def linked_repositories(source, build_files, target):
+def build_of(repository, rule, read):
+    """The BUILD the WORKSPACE gives a repository: a file of the tree or the text of its rule."""
+    if "build_file" in rule and "build_file_content" in rule:
+        raise ValueError(f"The WORKSPACE gives {repository} a BUILD file and a BUILD content")
+    if "build_file_content" in rule:
+        return rule["build_file_content"]
+    return read(build_file_path(rule["build_file"]))
+
+
+def linked_repositories(source, builds, target):
     """The external repositories that `target` links as far as the BUILD files of the tree show.
 
     The walk starts at `target` in the tree's BUILD and follows each label of what a target
-    links, every branch of a `select` included, into the BUILD file the tree keeps for a
-    repository, `build_files` by repository name. A repository built from a BUILD file of
-    its own, or a package of its own, ends the walk there: what it links in turn is not
-    seen here.
+    links, every branch of a `select` included, into the BUILD the WORKSPACE gives a
+    repository: `builds` holds, by repository name, the rule naming its `build_file` in the
+    tree or its `build_file_content`. A repository built from a BUILD file of its own, or a
+    package of its own, ends the walk there: what it links in turn is not seen here.
     """
     reached, seen, pending, parsed = set(), set(), [("", target)], {}
     with tarfile.open(source) as archive:
-        _, files, read = tree_reader(archive)
+        _, _, read = tree_reader(archive)
         while pending:
             repository, name = pending.pop()
             if (repository, name) in seen:
@@ -279,25 +325,32 @@ def linked_repositories(source, build_files, target):
             if repository:
                 reached.add(repository)
                 # A package of the repository other than its root has a BUILD file of its own.
-                if repository not in build_files or name is None:
+                if repository not in builds or name is None:
                     continue
             if repository not in parsed:
-                path = build_file_path(build_files[repository]) if repository else "BUILD"
-                parsed[repository] = targets_of(read(path), repository or "Typesense")
+                build = build_of(repository, builds[repository], read) if repository else read("BUILD")
+                parsed[repository] = targets_of(build, repository or "Typesense")
             targets, constants = parsed[repository]
             if name not in targets:
                 if (repository, name) == ("", target):
                     raise ValueError(f"Typesense's BUILD declares no target {name}")
                 # A label that names no target names a file of the package.
                 continue
+            owner = f"the BUILD of {repository or 'Typesense'}"
+            if (rule := targets[name].func.id) not in RULES:
+                raise ValueError(f"{name} in {owner} is a {rule}, whose links are not read here")
             for keyword in targets[name].keywords:
-                if keyword.arg not in LINKS:
+                if keyword.arg not in LINKS + LINK:
                     continue
-                where = f"{keyword.arg} of {name} in the BUILD of {repository or 'Typesense'}"
+                where = f"{keyword.arg} of {name} in {owner}"
                 items = value_of(keyword.value, constants, where)
+                if isinstance(items, str) and keyword.arg in LINK:
+                    items = [items]
                 if not isinstance(items, list):
                     raise ValueError(f"The {where} is no list")
                 for item in items:
+                    if item.startswith("//external:"):
+                        raise ValueError(f"The {where} binds through {item}, which is not read here")
                     if item.startswith("@"):
                         other, package, other_target = label_parts(item)
                         pending.append((other, other_target) if not package else (other, None))

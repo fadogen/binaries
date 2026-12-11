@@ -42,6 +42,7 @@ ARGUMENTS = {
     "sha256",
     "strip_prefix",
     "build_file",
+    "build_file_content",
 }
 
 
@@ -190,8 +191,12 @@ def plan_notices(archive, config, cache, release, github):
         )
     if stale := sorted((build | set(linked)) - set(repositories)):
         raise ValueError(f"Typesense no longer declares: {', '.join(stale)}")
-    build_files = {name: rule["build_file"] for name, rule in repositories.items() if "build_file" in rule}
-    reached = linked_repositories(archive, build_files, config["tree"]["target"])
+    builds = {
+        name: rule
+        for name, rule in repositories.items()
+        if "build_file" in rule or "build_file_content" in rule
+    }
+    reached = linked_repositories(archive, builds, config["tree"]["target"])
     if undeclared := sorted(reached - set(repositories)):
         raise ValueError(
             f"The Typesense server links repositories its WORKSPACE does not declare: {', '.join(undeclared)}"

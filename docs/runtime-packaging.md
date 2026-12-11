@@ -33,12 +33,15 @@ concurrency group, described with the
   `BUILD` files of the tag. A repository the file does not name, or one it names
   that the `WORKSPACE` no longer declares, fails the plan. The plan also walks the
   build from the `typesense-server` target through the tag's `BUILD` and the
-  `BUILD` files the tree keeps for repositories, the `build_file` of their
-  `WORKSPACE` rule, following what each target links in every branch of a
-  `select`. A repository it reaches must be classified as linked: one listed as
-  build-only, or one the `WORKSPACE` does not declare, fails the plan. A
-  repository built from a `BUILD` file of its own ends the walk, so what it links
-  in turn rests on the review. Each linked repository records the pin it was
+  `BUILD` the `WORKSPACE` gives each repository, a `build_file` of the tree or a
+  `build_file_content`, following what each target links in every branch of a
+  `select`, aliases and allocators included. A rule or macro it does not know, a
+  list changed after its assignment or a label bound through `//external` fails
+  the plan rather than going unread. A repository it reaches must be classified
+  as linked: one listed as build-only, or one the `WORKSPACE` does not declare,
+  fails the plan. A repository built from a `BUILD` file of its own ends the
+  walk, so what it links in turn rests on the review. Each linked repository
+  records the pin it was
   reviewed at, its SPDX license and its license files: a moved pin fails the plan
   until the new revision is reviewed. A Git repository gives its files from raw
   GitHub URLs at the pinned commit. A tag or branch pin names the commit it was
