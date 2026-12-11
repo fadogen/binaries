@@ -25,7 +25,15 @@ from native_packages.planning import archive_name, fingerprint, identity, valida
 from native_packages.relocate import MACHO, binary_files, relocate_elf, sign_macho
 from native_packages.vendor import published
 
-from .sources import SourceCache, get_json, request, windows_php_source
+from .sources import (
+    SourceCache,
+    get_json,
+    go_release,
+    request,
+    stable_release,
+    windows_devel_source,
+    windows_php_source,
+)
 
 # SPC artifacts replaced by planned bytes, keyed by plan component. SPC resolves
 # Xdebug through PIE, which also takes pre-releases, while Windows packages use
@@ -93,6 +101,14 @@ TOOLCHAIN_VARIABLES = {
 # leaves out the Mercure hub FrankenPHP itself would link.
 FRANKENPHP_XCADDY_MODULES = "--with github.com/dunglas/caddy-cbrotli"
 FRANKENPHP_GO_TAGS = "nomercure"
+
+# On Windows, FrankenPHP is built from its own source with the main package of
+# its repository, which also links Vulcain unless told not to. Fadogen reloads
+# workers with its own watcher, so the watcher library FrankenPHP's `--watch`
+# needs has no use there, and FrankenPHP's own Windows build leaves it out.
+FRANKENPHP_WINDOWS_TAGS = "nomercure,novulcain,nowatcher"
+FRANKENPHP_LATEST = "https://api.github.com/repos/php/frankenphp/releases/latest"
+FRANKENPHP_SOURCE = "https://github.com/php/frankenphp/archive/refs/tags/v{version}.tar.gz"
 
 # PHP 8.6's configure defines HAVE_EPOLL_PWAIT2 when the headers declare
 # epoll_pwait2, even after the link test failed. Zig's glibc headers declare it,
@@ -220,21 +236,31 @@ def incompatible_releases(config, branch):
     return dict(sorted(releases.items()))
 
 
-def windows_dlls(windows, branches, releases):
+# The PECL extensions a Windows package of PHP or FrankenPHP adds as DLLs, by
+# the name each package records its release under.
+PECL_DLLS = ("xdebug", "redis")
+
+
+def windows_dlls(windows, branches, releases, *, thread_safe=False):
     """The PECL DLLs of each branch's Windows package, keyed by extension name.
 
-    `releases` holds each extension's stable release and the branches it supports.
+    `releases` holds each extension's stable release and the branches it
+    supports. The thread-safe builds are those FrankenPHP loads.
     """
-    abi = {major: windows_php_source(windows, major)["abi"] for major in branches}
+    abi = {major: windows_php_source(windows, major, thread_safe=thread_safe)["abi"] for major in branches}
+    flavor = "ts" if thread_safe else "nts"
     urls = {
-        "xdebug": "https://xdebug.org/files/php_xdebug-{release}-{major}-nts-{abi}-x86_64.dll",
-        "redis": "https://downloads.php.net/~windows/pecl/releases/redis/{release}/php_redis-{release}-{major}-nts-{abi}-x64.zip",
+        "xdebug": "https://xdebug.org/files/php_xdebug-{release}-{major}-{flavor}-{abi}-x86_64.dll",
+        "redis": "https://downloads.php.net/~windows/pecl/releases/redis/{release}/php_redis-{release}-{major}-{flavor}-{abi}-x64.zip",
     }
     dlls = {major: {} for major in branches}
     for name, (release, supported) in releases.items():
-        url = {major: urls[name].format(release=release, major=major, abi=abi[major]) for major in supported}
+        url = {
+            major: urls[name].format(release=release, major=major, flavor=flavor, abi=abi[major])
+            for major in supported
+        }
         for major in shipped_branches(
-            f"The {name} DLL", {major: published(url[major]) for major in supported}
+            f"The {flavor.upper()} {name} DLL", {major: published(url[major]) for major in supported}
         ):
             dlls[major][name] = (release, url[major])
     return dlls
@@ -254,9 +280,11 @@ def php_plan(config, targets, cache):
         "Xdebug", {major: supports_branch(xdebug_php, major) for major in branches}
     )
     if any(target["os"] == "windows" for target in targets):
-        dlls = windows_dlls(
-            windows, branches, {"xdebug": (xdebug, xdebug_branches), "redis": (redis, branches)}
-        )
+        pecl = {"xdebug": (xdebug, xdebug_branches), "redis": (redis, branches)}
+        dlls = windows_dlls(windows, branches, pecl)
+        thread_safe_dlls = windows_dlls(windows, branches, pecl, thread_safe=True)
+        frankenphp_release = stable_release(get_json(FRANKENPHP_LATEST))
+        go = go_release(get_json("https://go.dev/dl/?mode=json"))
     spc_version = config["spc"]["version"]
     spc_source = {
         "name": "spc-source",
@@ -346,6 +374,15 @@ def php_plan(config, targets, cache):
             packages.append(planned(package))
             if package["engine"] == "spc":
                 packages.append(planned(frankenphp_package(package, config["frankenphp"])))
+            else:
+                frankenphp = windows_frankenphp_package(
+                    package,
+                    windows,
+                    config["frankenphp"],
+                    {"frankenphp": frankenphp_release, "go": go, "dlls": thread_safe_dlls[major]},
+                    cache,
+                )
+                packages.append(planned(frankenphp))
     return {"packages": packages, "supported": branches, "tools": ["php", "frankenphp"]}
 
 
@@ -393,6 +430,61 @@ def frankenphp_package(php, frankenphp):
         "extensions": [name for name in php["extensions"] if name not in without],
         "without": list(without),
         "components": components,
+    }
+
+
+def windows_frankenphp_package(php, windows, frankenphp, sources, cache):
+    """The FrankenPHP of a branch on Windows, linked to the thread-safe build of its PHP.
+
+    windows.php.net builds the thread-safe and the non-thread-safe ZIP of a
+    release from the same sources and dependency DLLs, so FrankenPHP serves the
+    version and the extensions of the PHP package. `sources` holds the
+    FrankenPHP release, the Go toolchain and the thread-safe PECL DLLs of the
+    branch, keyed by extension name.
+    """
+    release = sources["frankenphp"]
+    if not isinstance(frankenphp.get("minimum"), str) or version_key(frankenphp["minimum"]) is None:
+        raise ValueError("php.json describes no valid FrankenPHP build")
+    if version_key(release) is None or version_key(release) < version_key(frankenphp["minimum"]):
+        raise ValueError(f"FrankenPHP {release} is older than the floor {frankenphp['minimum']}")
+    major = php["major"]
+    nts = windows_php_source(windows, major)
+    thread_safe = windows_php_source(windows, major, thread_safe=True)
+    if (thread_safe["version"], thread_safe["abi"]) != (php["version"], nts["abi"]):
+        raise ValueError("The thread-safe Windows build differs from the PHP package")
+    # windows.php.net and Xdebug can publish the thread-safe DLL of a PECL
+    # release after the other one. FrankenPHP carries the thread-safe DLL of each
+    # extension its PHP package carries, and leaves out, in `without`, those
+    # whose DLL is not published yet, as publication compares the modules of both.
+    dlls = {name: dll for name, dll in sources["dlls"].items() if name in php}
+    if any(php[name] != version for name, (version, _) in dlls.items()):
+        raise ValueError("A thread-safe PECL DLL is of another release than the PHP package's")
+    package = {
+        key: value
+        for key, value in php.items()
+        if key not in ["deps", "id", "filename", "components", *PECL_DLLS]
+    }
+    return package | {
+        "service": "frankenphp",
+        "engine": "go",
+        "frankenphp": release,
+        "without": [name for name in PECL_DLLS if name in php and name not in dlls],
+        **{name: version for name, (version, _) in dlls.items()},
+        "components": [
+            {key: value for key, value in thread_safe.items() if key != "abi"},
+            windows_devel_source(windows, major),
+            *(
+                {"name": name, "version": version, **cache.source(url)}
+                for name, (version, url) in dlls.items()
+            ),
+            {
+                "name": "frankenphp",
+                "version": release,
+                **cache.source(FRANKENPHP_SOURCE.format(version=release)),
+            },
+            sources["go"],
+            {"name": "recipe", "sha256": digest({"tags": FRANKENPHP_WINDOWS_TAGS})},
+        ],
     }
 
 
@@ -1341,14 +1433,22 @@ def go_licenses(workspace, binary, destination):
     roots = list(Path(workspace).glob("pkgroot/*/go-xcaddy"))
     if len(roots) != 1:
         raise ValueError("SPC installed no single Go toolchain")
-    goroot = roots[0]
+    return go_module_licenses(roots[0], roots[0] / "go/pkg/mod", binary, destination)
+
+
+def go_executable(goroot):
+    """The `go` command of a toolchain. Windows looks a command up in the PATH of the caller."""
+    return Path(goroot) / "bin" / ("go.exe" if os.name == "nt" else "go")
+
+
+def go_module_licenses(goroot, cache, binary, destination):
+    """Copy the license texts of Go and of the modules of `binary` from the module `cache`."""
     env = os.environ | {"GOTOOLCHAIN": "local", "GOENV": "off", "GOROOT": str(goroot)}
-    report = run([goroot / "bin/go", "version", "-m", binary], env=env)
-    match = re.match(r"[^\n]*: (go[0-9][0-9A-Za-z.+-]*)\n", report)
+    report = run([go_executable(goroot), "version", "-m", binary], env=env)
+    match = re.match(r"[^\n]*: (go[0-9][0-9A-Za-z.+-]*)\r?\n", report)
     if not match:
         raise ValueError("Go names no toolchain in the FrankenPHP binary")
     entries = [("go", match[1], goroot)]
-    cache = goroot / "go/pkg/mod"
     entries += [
         (path, version, go_module_directory(cache, path, version)) for path, version in go_modules(report)
     ]
@@ -1385,48 +1485,385 @@ def finish_archive(package, archive):
     return package | {"filename": archive.name, "sha256": checksum, "bytes": archive.stat().st_size}
 
 
-def build_windows(package, output, cache):
+def extract_windows_zip(path, root):
+    """Extract a ZIP of windows.php.net or a PECL release below `root`, refused if it escapes it."""
+    with zipfile.ZipFile(path) as archive:
+        for member in archive.infolist():
+            name = PurePosixPath(member.filename)
+            if name.is_absolute() or ".." in name.parts or "\\" in member.filename or ":" in member.filename:
+                raise ValueError("Windows PHP archive escapes its root")
+        archive.extractall(root)
+    return root
+
+
+def single_directory(root):
+    """The one directory an archive extracted below `root`."""
+    entries = list(Path(root).iterdir())
+    if len(entries) != 1 or not entries[0].is_dir():
+        raise ValueError(f"{root} holds no single directory")
+    return entries[0]
+
+
+def add_pecl_dlls(extensions, sources):
+    """Copy the PECL DLLs a Windows package names into its `ext` directory."""
+    if "xdebug" in sources:
+        shutil.copyfile(sources["xdebug"], extensions / "php_xdebug.dll")
+    if "redis" in sources:
+        with zipfile.ZipFile(sources["redis"]) as archive:
+            matches = [name for name in archive.namelist() if Path(name).name == "php_redis.dll"]
+            if len(matches) != 1:
+                raise ValueError("Redis extension archive must contain exactly one DLL")
+            (extensions / "php_redis.dll").write_bytes(archive.read(matches[0]))
+
+
+def write_windows_zip(root, base, archive):
+    """Write the files below `root` into `archive`, named from `base`, with fixed dates."""
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zipped:
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                info = zipfile.ZipInfo(str(path.relative_to(base)).replace("\\", "/"), (1980, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                zipped.writestr(info, path.read_bytes())
+
+
+def build_windows(package, output, cache, workspace=".cache/php-build"):
     if package["packager"] != php_packager_digest():
         raise ValueError("PHP packager changed after planning")
+    if package["service"] == "frankenphp":
+        return build_windows_frankenphp(package, workspace, output, cache)
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     downloader = Downloader(cache)
     sources = {item["name"]: downloader.fetch(item["url"], item["sha256"]) for item in package["components"]}
     with tempfile.TemporaryDirectory(dir=output) as temporary:
-        root = Path(temporary) / f"php-{package['version']}"
-        with zipfile.ZipFile(sources["php"]) as archive:
-            for member in archive.infolist():
-                path = PurePosixPath(member.filename)
-                if (
-                    path.is_absolute()
-                    or ".." in path.parts
-                    or "\\" in member.filename
-                    or ":" in member.filename
-                ):
-                    raise ValueError("Windows PHP archive escapes its root")
-            archive.extractall(root)
+        root = extract_windows_zip(sources["php"], Path(temporary) / f"php-{package['version']}")
         if not (root / "php.exe").is_file() or not (root / "php-cgi.exe").is_file():
             raise ValueError("Windows PHP archive is missing CLI or CGI")
         (root / "php.exe").rename(root / "php-cli.exe")
         shutil.rmtree(root / "dev", ignore_errors=False)
-        if "xdebug" in sources:
-            shutil.copyfile(sources["xdebug"], root / "ext/php_xdebug.dll")
-        if "redis" in sources:
-            with zipfile.ZipFile(sources["redis"]) as archive:
-                matches = [name for name in archive.namelist() if Path(name).name == "php_redis.dll"]
-                if len(matches) != 1:
-                    raise ValueError("Redis extension archive must contain exactly one DLL")
-                (root / "ext/php_redis.dll").write_bytes(archive.read(matches[0]))
+        add_pecl_dlls(root / "ext", sources)
         write_json(root / "PROVENANCE.json", package | {"recipe_commit": recipe_commit()})
         archive = output / package["filename"]
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zipped:
-            for path in sorted(root.rglob("*")):
-                if path.is_file():
-                    info = zipfile.ZipInfo(
-                        str(path.relative_to(root.parent)).replace("\\", "/"), (1980, 1, 1, 0, 0, 0)
-                    )
-                    info.compress_type = zipfile.ZIP_DEFLATED
-                    zipped.writestr(info, path.read_bytes())
+        write_windows_zip(root, root.parent, archive)
+    return finish_archive(package, archive)
+
+
+# The C libraries FrankenPHP links on Windows come from vcpkg, at the baseline
+# FrankenPHP's own manifest pins.
+VCPKG = "https://github.com/microsoft/vcpkg"
+VCPKG_PORT = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+
+# Packs built with Visual Studio 2026 carry the objects of PHP's CLI SAPI in
+# php8embed.lib as link-time code generation bitcode, which lld cannot read and
+# whose index also offers C runtime symbols before the C runtime is searched.
+# The embed SAPI FrankenPHP links needs none of them.
+EMBED_CLI_OBJECT = re.compile(r".*\\sapi\\cli\\.*\.obj", re.IGNORECASE)
+
+# What the thread-safe ZIP holds beside the PHP FrankenPHP loads: other
+# programs and servers, and what only a build links against. The app puts the
+# directory of FrankenPHP first on the PATH of its server, where a `php.exe`
+# would also shadow the native PHP of the version.
+THREAD_SAFE_LEFT_OUT = re.compile(
+    r"(?:[^/]+\.(?:exe|bat|phar|lib)|php8apache2_4\.dll|php8phpdbg\.dll)", re.IGNORECASE
+)
+
+
+def prune_thread_safe_tree(root):
+    """Leave in the thread-safe PHP tree only what FrankenPHP loads, and its texts."""
+    shutil.rmtree(root / "dev")
+    for path in list(root.iterdir()):
+        if path.is_file() and THREAD_SAFE_LEFT_OUT.fullmatch(path.name):
+            path.unlink()
+    if not (root / "php8ts.dll").is_file() or not (root / "ext").is_dir():
+        raise ValueError("The thread-safe PHP archive holds no php8ts.dll or ext directory")
+
+
+# The tools the build calls from the LLVM of Visual Studio.
+LLVM_TOOLS = ("clang.exe", "lld-link.exe", "llvm-ar.exe")
+# x64/bin holds the LLVM that Visual Studio builds for an x64 host, bin the one
+# FrankenPHP's own workflow takes from Visual Studio 2022.
+LLVM_DIRECTORIES = ("VC/Tools/Llvm/x64/bin", "VC/Tools/Llvm/bin")
+
+
+def visual_studio_llvm():
+    """The clang and lld of Visual Studio, those FrankenPHP's own Windows build uses."""
+    vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
+    installation = run(
+        [
+            vswhere,
+            "-latest",
+            "-products",
+            "*",
+            "-requires",
+            "Microsoft.VisualStudio.Component.VC.Llvm.Clang",
+            "-property",
+            "installationPath",
+        ]
+    ).strip()
+    if not installation:
+        raise ValueError("No Visual Studio installation has the clang component")
+    for directory in LLVM_DIRECTORIES:
+        llvm = Path(installation) / directory
+        if all((llvm / tool).is_file() for tool in LLVM_TOOLS):
+            return llvm
+    raise ValueError(
+        f"Visual Studio at {installation} has no directory with {', '.join(LLVM_TOOLS)}"
+        f" among {', '.join(LLVM_DIRECTORIES)}"
+    )
+
+
+def vcpkg_ports(manifest):
+    """The baseline and the ports a vcpkg manifest names."""
+    baseline = manifest.get("builtin-baseline")
+    ports = [row if isinstance(row, str) else row.get("name") for row in manifest.get("dependencies", [])]
+    if not isinstance(baseline, str) or not re.fullmatch(r"[0-9a-f]{40}", baseline):
+        raise ValueError("FrankenPHP's vcpkg manifest pins no baseline commit")
+    if not ports or not all(isinstance(port, str) and VCPKG_PORT.fullmatch(port) for port in ports):
+        raise ValueError("FrankenPHP's vcpkg manifest names an invalid port")
+    return baseline, ports
+
+
+def vcpkg_libraries(source, root):
+    """Install the ports of FrankenPHP's vcpkg manifest, and pkgconf, from vcpkg at its baseline.
+
+    cgo asks pkg-config for the flags of Brotli. The runner's own pkg-config is
+    a Perl script that the Perl of Git's shell cannot start, so the build takes
+    pkgconf from the same vcpkg, in a tree of its own: the archive copies the
+    DLLs of the manifest's ports only. Returns the ports' tree, the ports and
+    the pkgconf program.
+    """
+    baseline, ports = vcpkg_ports(read_json(source / "vcpkg.json"))
+    env = {key: value for key, value in os.environ.items() if key not in TOKEN_VARIABLES | {"VCPKG_ROOT"}}
+    subprocess.run(["git", "init", "--quiet", root], check=True)
+    subprocess.run(["git", "-C", root, "fetch", "--quiet", "--depth=1", VCPKG, baseline], check=True)
+    subprocess.run(["git", "-C", root, "checkout", "--quiet", "FETCH_HEAD"], check=True)
+    subprocess.run(["cmd", "/c", root / "bootstrap-vcpkg.bat", "-disableMetrics"], check=True, env=env)
+    for tree, names in [(root / "installed", ports), (root / "tools", ["pkgconf"])]:
+        subprocess.run(
+            [
+                root / "vcpkg.exe",
+                "install",
+                f"--vcpkg-root={root}",
+                f"--x-install-root={tree}",
+                "--triplet=x64-windows",
+                "--disable-metrics",
+                *names,
+            ],
+            cwd=root,
+            check=True,
+            env=env,
+        )
+    return root / "installed/x64-windows", ports, root / "tools/x64-windows/tools/pkgconf/pkgconf.exe"
+
+
+# The include PHP 8.4 added to zend_call_stack.h, after zend_portability.h.
+PORTABILITY_INCLUDE = re.compile(r'^#include "zend_portability\.h"(\r?\n)', re.MULTILINE)
+
+
+def declare_call_stack_intrinsic(devel):
+    """Give zend_call_stack.h of the devel pack the intrin.h include PHP 8.4 added to it.
+
+    PHP 8.3's header calls _AddressOfReturnAddress without the header that
+    declares it, which MSVC accepts and clang refuses. Later branches include it
+    themselves and are left as they are.
+    """
+    header = Path(devel) / "include/Zend/zend_call_stack.h"
+    text = header.read_bytes().decode()
+    if "_AddressOfReturnAddress" not in text or "<intrin.h>" in text:
+        return
+    match = PORTABILITY_INCLUDE.search(text)
+    if match is None:
+        raise ValueError("zend_call_stack.h includes no zend_portability.h to add intrin.h after")
+    newline = match.group(1)
+    include = f"#ifdef _MSC_VER{newline}# include <intrin.h>{newline}#endif{newline}"
+    header.write_bytes((text[: match.end()] + include + text[match.end() :]).encode())
+
+
+# FrankenPHP's own definition of PHP's thread-local cache pointer, on Windows.
+MAIN_CACHE_DEFINITION = re.compile(r"^TSRMLS_MAIN_CACHE_DEFINE\(\)", re.MULTILINE)
+
+
+def archive_symbols(library):
+    """The external symbols the members of an archive define, read from its first linker member."""
+    data = Path(library).read_bytes()
+    if not data.startswith(b"!<arch>\n") or data[8:24].rstrip() != b"/":
+        raise ValueError(f"{Path(library).name} is not an archive with a symbol table")
+    table = data[68 : 68 + int(data[56:66])]
+    count = int.from_bytes(table[:4], "big")
+    return {name.decode() for name in table[4 + 4 * count :].split(b"\0")[:count]}
+
+
+def leave_tls_cache_to_embed(source, library):
+    """Drop FrankenPHP's definition of `_tsrm_ls_cache` when the stripped php8embed.lib defines it.
+
+    Before PHP 8.6, php_embed.c defines the thread-local cache pointer itself.
+    From 8.6, the CLI objects of php8embed.lib define it, so FrankenPHP, whose
+    release strips them and builds only the newest PHP, defines it in
+    frankenphp.c. Linking both definitions fails on a duplicate symbol.
+    """
+    if "_tsrm_ls_cache" not in archive_symbols(library):
+        return
+    path = Path(source) / "frankenphp.c"
+    text, count = MAIN_CACHE_DEFINITION.subn("", path.read_bytes().decode())
+    if count > 1:
+        raise ValueError("frankenphp.c defines the thread-local cache pointer more than once")
+    if count:
+        path.write_bytes(text.encode())
+
+
+# The condition under which PHP 8.3 makes ZEND_FASTCALL __vectorcall, with clang left out.
+CLANG_LEFT_OUT_OF_VECTORCALL = "#elif defined(_MSC_VER) && _MSC_VER >= 1800 && !defined(__clang__)"
+
+
+def declare_vectorcall_for_clang(devel):
+    """Give clang the __vectorcall of ZEND_FASTCALL, as zend_portability.h does from PHP 8.4.
+
+    php8ts.dll, built by MSVC, exports each ZEND_FASTCALL function under
+    __vectorcall and its decorated name, `zend_hash_destroy@@8` for one. PHP
+    8.3's header leaves clang out of that convention, so the code clang
+    compiles against it would call them under another one and link to none.
+    """
+    header = Path(devel) / "include/Zend/zend_portability.h"
+    text = header.read_bytes().decode()
+    count = text.count(CLANG_LEFT_OUT_OF_VECTORCALL)
+    if count > 1:
+        raise ValueError("zend_portability.h defines ZEND_FASTCALL for MSVC more than once")
+    if count:
+        fastcall = CLANG_LEFT_OUT_OF_VECTORCALL.removesuffix(" && !defined(__clang__)")
+        header.write_bytes(text.replace(CLANG_LEFT_OUT_OF_VECTORCALL, fastcall).encode())
+
+
+def strip_cli_objects(llvm, library):
+    """Remove the objects of PHP's CLI SAPI from a copy of php8embed.lib."""
+    members = run([llvm / "llvm-ar.exe", "t", library]).splitlines()
+    cli = [member for member in members if EMBED_CLI_OBJECT.fullmatch(member.strip())]
+    if cli:
+        run([llvm / "llvm-ar.exe", "d", library, *[member.strip() for member in cli]])
+
+
+def frankenphp_go_environment(package, toolchain, libraries, devel, link):
+    """The environment `go build` compiles FrankenPHP's cgo code in, against the thread-safe PHP."""
+    env = {
+        key: value for key, value in os.environ.items() if key not in TOKEN_VARIABLES | TOOLCHAIN_VARIABLES
+    }
+    include = Path(devel) / "include"
+    flags = [f"-DFRANKENPHP_VERSION={package['frankenphp']}", f"-I{Path(libraries, 'include').as_posix()}"]
+    flags += [f"-I{(include / name).as_posix()}" for name in ["", "main", "TSRM", "Zend", "ext"]]
+    goroot = Path(toolchain["goroot"])
+    return env | {
+        "PATH": os.pathsep.join(
+            [str(toolchain["llvm"]), str(Path(libraries, "bin")), str(goroot / "bin"), env.get("PATH", "")]
+        ),
+        "GOROOT": str(goroot),
+        "GOPATH": str(toolchain["gopath"]),
+        "GOMODCACHE": str(Path(toolchain["gopath"], "pkg/mod")),
+        "GOCACHE": str(Path(toolchain["gopath"], "cache")),
+        "GOTOOLCHAIN": "local",
+        "GOENV": "off",
+        "GOFLAGS": "-mod=readonly",
+        "CGO_ENABLED": "1",
+        "CC": "clang",
+        "CXX": "clang++",
+        "PKG_CONFIG": str(toolchain["pkg_config"]),
+        "PKG_CONFIG_PATH": str(Path(libraries, "lib/pkgconfig")),
+        "CGO_CFLAGS": " ".join(flags),
+        "CGO_LDFLAGS": " ".join(
+            [
+                f"-L{Path(libraries, 'lib').as_posix()}",
+                "-lbrotlienc",
+                f"-L{Path(link).as_posix()}",
+                f"-L{(Path(devel) / 'lib').as_posix()}",
+                "-lphp8ts",
+                "-lphp8embed",
+            ]
+        ),
+    }
+
+
+def frankenphp_go_build(package, goroot, binary):
+    """The `go build` of FrankenPHP's main package that FrankenPHP's own Windows release runs."""
+    caddy = "github.com/caddyserver/caddy/v2"
+    return [
+        str(go_executable(goroot)),
+        "build",
+        "-tags",
+        FRANKENPHP_WINDOWS_TAGS,
+        "-ldflags",
+        " ".join(
+            [
+                "-extldflags=-fuse-ld=lld",
+                f"-X '{caddy}.CustomVersion=FrankenPHP v{package['frankenphp']} PHP {package['version']} Caddy'",
+                f"-X '{caddy}.CustomBinaryName=frankenphp'",
+                f"-X '{caddy}/modules/caddyhttp.ServerHeader=FrankenPHP Caddy'",
+            ]
+        ),
+        "-o",
+        str(binary),
+        ".",
+    ]
+
+
+def build_windows_frankenphp(package, workspace, output, cache):
+    """Build FrankenPHP against the thread-safe PHP of its branch, as FrankenPHP's own Windows release.
+
+    The archive holds frankenphp.exe beside that PHP, its DLLs and `ext`, the
+    thread-safe PECL DLLs, the DLLs of the vcpkg ports and the license texts of
+    FrankenPHP, of Go and its modules, and of those ports.
+    """
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    work = Path(workspace).resolve() / "frankenphp-windows"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    downloader = Downloader(cache)
+    sources = {
+        item["name"]: downloader.fetch(item["url"], item["sha256"])
+        for item in package["components"]
+        if "url" in item
+    }
+    devel = single_directory(extract_windows_zip(sources["php-devel"], work / "devel"))
+    declare_call_stack_intrinsic(devel)
+    declare_vectorcall_for_clang(devel)
+    with tarfile.open(sources["frankenphp"]) as compressed:
+        compressed.extractall(work / "source", filter="data")
+    source = single_directory(work / "source")
+    goroot = single_directory(extract_windows_zip(sources["go"], work / "go"))
+    llvm = visual_studio_llvm()
+    print(f"FrankenPHP compiles with the LLVM in {llvm}", flush=True)
+    libraries, ports, pkg_config = vcpkg_libraries(source, work / "vcpkg")
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
+        root = extract_windows_zip(sources["php"], Path(temporary) / "frankenphp")
+        link = work / "link"
+        link.mkdir()
+        shutil.copyfile(root / "php8embed.lib", link / "php8embed.lib")
+        strip_cli_objects(llvm, link / "php8embed.lib")
+        leave_tls_cache_to_embed(source, link / "php8embed.lib")
+        prune_thread_safe_tree(root)
+        add_pecl_dlls(root / "ext", sources)
+        toolchain = {"goroot": goroot, "gopath": work / "gopath", "llvm": llvm, "pkg_config": pkg_config}
+        binary = work / "frankenphp.exe"
+        subprocess.run(
+            frankenphp_go_build(package, goroot, binary),
+            cwd=source / "caddy/frankenphp",
+            env=frankenphp_go_environment(package, toolchain, libraries, devel, link),
+            check=True,
+        )
+        shutil.copyfile(binary, root / "frankenphp.exe")
+        # FrankenPHP's own release replaces the Brotli DLLs of PHP with those
+        # of the encoder it links, from the same Brotli release.
+        for library in sorted(Path(libraries, "bin").glob("*.dll")):
+            shutil.copyfile(library, root / library.name)
+        licenses = root / "license"
+        frankenphp_license = licenses / "frankenphp"
+        frankenphp_license.mkdir(parents=True)
+        shutil.copyfile(source / "LICENSE", frankenphp_license / "LICENSE")
+        for port in ports:
+            (licenses / port).mkdir()
+            shutil.copyfile(Path(libraries, "share", port, "copyright"), licenses / port / "copyright")
+        go_module_licenses(goroot, work / "gopath/pkg/mod", root / "frankenphp.exe", licenses / "go")
+        write_json(root / "PROVENANCE.json", package | {"recipe_commit": recipe_commit()})
+        archive = output / package["filename"]
+        write_windows_zip(root, root, archive)
     return finish_archive(package, archive)
 
 
