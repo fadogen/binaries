@@ -122,6 +122,15 @@ concurrency group, described with the
   set, and a failed source never falls back to a prebuilt library. Only build
   tools come prebuilt: pkg-config, and Zig on Linux, which SPC's doctor installs
   into the workspace from its recipes.
+  A fix SPC has merged but not yet released reaches the build through
+  `.github/config/spc-registry`, a registry every SPC command loads after SPC's
+  own through `SPC_REGISTRIES`. Each recipe there replaces SPC's whole recipe of
+  that library, and a pinned archive names its version, which the lock and the
+  stale report read. `spc.registry` in `php.json` names the SPC release the
+  registry was written for: the plan refuses another, so raising `spc.version`
+  means removing each recipe the new release ships, then the registry once none
+  is left. For SPC 3.0.0 it carries ICU's current release, unixODBC 2.3.14 and
+  SQLite 3.55.0 with the autosetup build of SPC's v3 branch.
   Preparation runs the doctor, then the downloads, then reads SPC's download lock,
   `downloads/.cache.json`. The snapshot records each artifact's kind, version and
   bytes, checked against the hash SPC locked. Each artifact must come from the

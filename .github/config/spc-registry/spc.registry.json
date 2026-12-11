@@ -1,0 +1,9 @@
+{
+  "name": "fadogen",
+  "package": {
+    "config": ["lib/"],
+    "classes": {
+      "Fadogen\\SpcRegistry\\sqlite": "sqlite.php"
+    }
+  }
+}

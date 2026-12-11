@@ -62,6 +62,11 @@ GO_GNU_LICENSE = re.compile(r"GNU (?:AFFERO |LESSER |LIBRARY )?GENERAL PUBLIC LI
 # runner's own CPU model, whose AVX-512 or SVE most machines lack.
 LINUX_TARGETS = {"x86_64": "x86_64-linux-gnu.2.17", "arm64": "aarch64-linux-gnu.2.17"}
 
+# A registry SPC loads after its own, whose recipes replace SPC's for the
+# libraries it names. It carries fixes SPC has merged but not yet released, and
+# `spc.registry` in php.json names the SPC release it was written for.
+SPC_REGISTRY = Path(__file__).resolve().parents[2] / "config/spc-registry/spc.registry.json"
+
 # SPC's source at its release tag. It carries the license texts SPC ships for
 # libraries whose archives lack one.
 SPC_SOURCE = "https://github.com/crazywhalecc/static-php-cli/archive/refs/tags/{version}.tar.gz"
@@ -92,6 +97,7 @@ TOOLCHAIN_VARIABLES = {
     "SPC_EXTRA_PHP_VARS",
     "SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES",
     "SPC_CMD_VAR_FRANKENPHP_GO_TAGS",
+    "SPC_REGISTRIES",
 }
 
 # SPC's env.ini adds the Caddy modules of Mercure and Vulcain to every FrankenPHP.
@@ -124,19 +130,33 @@ MACOS_LDFLAGS = ""
 
 def php_packager_digest():
     folder = Path(__file__).parent
-    return digest(
-        {
-            name: file_digest(path)
-            for name, path in {
-                "php.py": folder / "php.py",
-                "archive.py": folder.parent / "native_packages/archive.py",
-                "download.py": folder.parent / "native_packages/download.py",
-                "common.py": folder.parent / "native_packages/common.py",
-                "relocate.py": folder.parent / "native_packages/relocate.py",
-                "entitlements": folder.parent / "entitlements-php.plist",
-            }.items()
+    files = {
+        "php.py": folder / "php.py",
+        "archive.py": folder.parent / "native_packages/archive.py",
+        "download.py": folder.parent / "native_packages/download.py",
+        "common.py": folder.parent / "native_packages/common.py",
+        "relocate.py": folder.parent / "native_packages/relocate.py",
+        "entitlements": folder.parent / "entitlements-php.plist",
+    }
+    if SPC_REGISTRY.is_file():
+        root = SPC_REGISTRY.parent
+        files |= {
+            f"spc-registry/{path.relative_to(root).as_posix()}": path
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
         }
-    )
+    return digest({name: file_digest(path) for name, path in files.items()})
+
+
+def check_registry(spc):
+    """The registry of recipes stays only for the SPC release it was written for."""
+    if SPC_REGISTRY.is_file() != ("registry" in spc):
+        raise ValueError("The SPC registry and `spc.registry` in php.json come and go together")
+    if "registry" in spc and spc["registry"] != spc["version"]:
+        raise ValueError(
+            f"The SPC registry was written for SPC {spc['registry']}, not {spc['version']}: "
+            "remove each recipe this release ships, then the registry once none is left"
+        )
 
 
 def supported_branches(document, configured):
@@ -286,6 +306,7 @@ def php_plan(config, targets, cache):
         frankenphp_release = stable_release(get_json(FRANKENPHP_LATEST))
         go = go_release(get_json("https://go.dev/dl/?mode=json"))
     spc_version = config["spc"]["version"]
+    check_registry(config["spc"])
     spc_source = {
         "name": "spc-source",
         "version": spc_version,
@@ -924,6 +945,8 @@ def environment(package, *, github_token):
     if package["service"] == "frankenphp":
         result["SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES"] = FRANKENPHP_XCADDY_MODULES
         result["SPC_CMD_VAR_FRANKENPHP_GO_TAGS"] = FRANKENPHP_GO_TAGS
+    if SPC_REGISTRY.is_file():
+        result["SPC_REGISTRIES"] = str(SPC_REGISTRY)
     return result
 
 

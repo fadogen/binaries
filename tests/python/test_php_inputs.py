@@ -16,8 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
 from native_packages.common import write_json
 from runtime_packages.php import (
     LINUX_TARGETS,
+    SPC_REGISTRY,
     check_pinned_sources,
     check_provenance,
+    check_registry,
     declared_artifacts,
     doctor_arguments,
     download_arguments,
@@ -131,6 +133,7 @@ class PhpInputTests(unittest.TestCase):
             "SPC_EXTRA_PHP_VARS": "ac_cv_func_epoll_pwait2=yes",
             "SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES": "--with github.com/dunglas/mercure/caddy",
             "SPC_CMD_VAR_FRANKENPHP_GO_TAGS": "",
+            "SPC_REGISTRIES": "/elsewhere/spc.registry.json",
         }
         with patch.dict(os.environ, inherited):
             authenticated = environment(PACKAGE, github_token=True)
@@ -145,6 +148,8 @@ class PhpInputTests(unittest.TestCase):
             # PHP's own build has no Caddy, whatever the environment says.
             self.assertNotIn("SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES", result)
             self.assertNotIn("SPC_CMD_VAR_FRANKENPHP_GO_TAGS", result)
+            # Every SPC command loads the recipes of the repository's registry, and no other.
+            self.assertEqual(result["SPC_REGISTRIES"], str(SPC_REGISTRY))
         self.assertNotIn("GITHUB_TOKEN", anonymous)
         self.assertEqual(anonymous["SPC_TARGET"], "x86_64-linux-gnu.2.17")
         arm = environment(PACKAGE | {"arch": "arm64"}, github_token=False)
@@ -158,6 +163,41 @@ class PhpInputTests(unittest.TestCase):
         # glibc 2.17 has no epoll_pwait2, whatever Zig's headers declare.
         self.assertEqual(anonymous["SPC_EXTRA_PHP_VARS"], "ac_cv_have_decl_epoll_pwait2=no")
         self.assertNotIn("SPC_EXTRA_PHP_VARS", macos)
+
+    def test_the_spc_registry_stays_only_for_the_release_it_was_written_for(self):
+        check_registry({"version": "3.0.0", "registry": "3.0.0"})
+        with self.assertRaisesRegex(ValueError, "written for SPC 3.0.0, not 3.0.1"):
+            check_registry({"version": "3.0.1", "registry": "3.0.0"})
+        with self.assertRaisesRegex(ValueError, "come and go together"):
+            check_registry({"version": "3.0.0"})
+        with patch("runtime_packages.php.SPC_REGISTRY", Path("/nowhere/spc.registry.json")):
+            check_registry({"version": "3.0.1"})
+            with self.assertRaisesRegex(ValueError, "come and go together"):
+                check_registry({"version": "3.0.1", "registry": "3.0.1"})
+            self.assertNotIn("SPC_REGISTRIES", environment(PACKAGE, github_token=False))
+
+    def test_the_spc_registry_replaces_whole_recipes_with_pinned_or_released_sources(self):
+        registry = json.loads(SPC_REGISTRY.read_text())
+        root = SPC_REGISTRY.parent
+        self.assertEqual(registry["package"]["config"], ["lib/"])
+        for name, path in registry["package"]["classes"].items():
+            with self.subTest(file=path):
+                namespace, _, short = name.rpartition("\\")
+                text = (root / path).read_text()
+                self.assertIn(f"namespace {namespace};", text)
+                self.assertIn(f"class {short}\n", text)
+        for path in sorted((root / "lib").iterdir()):
+            [(name, recipe)] = json.loads(path.read_text()).items()
+            with self.subTest(recipe=name):
+                self.assertEqual(path.name, f"{name}.json")
+                self.assertEqual(recipe["type"], "library")
+                source = recipe["artifact"]["source"]
+                self.assertTrue(recipe["artifact"]["metadata"]["license"])
+                if source["type"] == "url":
+                    # A pinned archive names its version, which the lock and the stale report read.
+                    self.assertRegex(source["version"], r"^[0-9]+(\.[0-9]+)+$")
+                else:
+                    self.assertEqual(source["type"], "ghrel")
 
     def test_frankenphp_links_no_agpl_module(self):
         # SPC's env.ini adds Mercure and Vulcain, both under the AGPL.

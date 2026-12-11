@@ -87,6 +87,7 @@
   },
   "spc": {
     "version": "3.0.0",
+    "registry": "3.0.0",
     "assets": {
       "spc-linux-aarch64.tar.gz": {
         "url": "https://github.com/crazywhalecc/static-php-cli/releases/download/3.0.0/spc-linux-aarch64.tar.gz",
