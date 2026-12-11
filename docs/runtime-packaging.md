@@ -133,8 +133,10 @@ concurrency group, described with the
   the SPC release the fixes were written for: the plan refuses another, so
   raising `spc.version` means removing each fix the new release ships, then
   `spc.fixes` and the registry once none is left. For SPC 3.0.0 they pin ICU
-  79.1, unixODBC 2.3.14 and SQLite 3.55.0, and build SQLite with the autosetup
-  arguments of SPC's v3 branch.
+  79.1, unixODBC 2.3.14 and SQLite 3.55.0, build SQLite with the autosetup
+  arguments of SPC's v3 branch, and build ICU on macOS without the link time
+  optimization its `runConfigureICU` turns on there: a PHP linked against that
+  bitcode stops exporting the functions Xdebug looks up when it loads.
   Preparation runs the doctor, then the downloads, then reads SPC's download lock,
   `downloads/.cache.json`. The snapshot records each artifact's kind, version and
   bytes, checked against the hash SPC locked. Each artifact must come from the
