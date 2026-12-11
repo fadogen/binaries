@@ -248,6 +248,10 @@ class SourceCache:
                 for planned in [notice.get("archive"), *notice["files"]]:
                     if planned is not None and "url" in planned:
                         retained.update([f"{digest(planned['url'])}.json", f"{planned['sha256']}.tar.gz"])
+            if tree := package.get("tree_notices"):
+                for planned in [tree["archive"], *(row.get("text") or {} for row in tree["components"])]:
+                    if "url" in planned:
+                        retained.update([f"{digest(planned['url'])}.json", f"{planned['sha256']}.tar.gz"])
         for path in self.directory.iterdir():
             if re.fullmatch(r"[a-f0-9]{64}\.(?:json|tar\.gz)", path.name) and path.name not in retained:
                 path.unlink()

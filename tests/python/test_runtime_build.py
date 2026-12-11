@@ -66,6 +66,18 @@ class RuntimeBuildTests(unittest.TestCase):
             "packager": packager_digest(),
             "components": components,
             "notices": list(notices),
+            "tree_notices": {
+                "archive": {"url": "tree", "sha256": "e" * 64, "prefix": "typesense-30.2"},
+                "components": [
+                    {
+                        "name": "backward-cpp",
+                        "source": "https://github.com/bombela/backward-cpp",
+                        "license": "MIT",
+                        "files": ["include/backward.hpp"],
+                        "text": {"comments": [0]},
+                    }
+                ],
+            },
         }
 
     def test_typesense_ships_the_gpl_text_of_its_release_tag_and_the_notices_of_its_libraries(self):
@@ -85,6 +97,11 @@ class RuntimeBuildTests(unittest.TestCase):
             license.write_text("Apache License\n")
             with tarfile.open(cache / "openssl.tar.gz", "w:gz") as archive:
                 archive.add(license.parent, arcname="openssl-3.0.5")
+            header = Path("typesense-30.2/include/backward.hpp")
+            header.parent.mkdir(parents=True)
+            header.write_text("/*\n * backward.hpp\n * Copyright 2013 Google Inc.\n */\n#pragma once\n")
+            with tarfile.open(cache / "tree.tar.gz", "w:gz") as archive:
+                archive.add(header.parents[1], arcname="typesense-30.2")
             package = self.typesense_package(
                 [
                     {"name": "typesense", "url": "archive", "sha256": "a" * 64},
@@ -110,7 +127,13 @@ class RuntimeBuildTests(unittest.TestCase):
             )
             with patch(
                 "runtime_packages.build.Downloader.fetch",
-                side_effect=[cache / "typesense.tar.gz", notice, header, cache / "openssl.tar.gz"],
+                side_effect=[
+                    cache / "typesense.tar.gz",
+                    notice,
+                    cache / f"{'c' * 64}.tar.gz",
+                    cache / "openssl.tar.gz",
+                    cache / "tree.tar.gz",
+                ],
             ):
                 assemble_runtime(package, Path("result"), cache)
             self.assertEqual(Path("result/LICENSE").read_text(), "GNU GENERAL PUBLIC LICENSE Version 3")
@@ -123,6 +146,9 @@ class RuntimeBuildTests(unittest.TestCase):
             self.assertIn("````text\n/* zlib.h\n  Copyright (C) 1995 Jean-loup Gailly */\n````", libraries)
             self.assertNotIn("ZLIB_H", libraries)
             self.assertIn("### LICENSE.txt\n\n````text\nApache License\n````", libraries)
+            # The third-party files of the tree follow, their texts read from the tag's archive.
+            self.assertIn("\n# Third-party files in Typesense 30.2\n", libraries)
+            self.assertIn("### include/backward.hpp\n\n````text\n/*\n * backward.hpp\n", libraries)
 
     def test_typesense_without_its_license_text_is_refused(self):
         with tempfile.TemporaryDirectory() as temporary, chdir(temporary):

@@ -166,11 +166,12 @@ def typesense(harness, package):
 
 
 def library_notice(harness):
-    """Typesense carries the notice of the libraries it links, each with its license files."""
+    """Typesense carries the notice of the libraries it links and of the third-party files of its tree."""
     notice = harness.root / "THIRD_PARTY.md"
     require(notice.is_file(), "Typesense has no notice of the libraries it links")
     text = notice.read_text()
     require("\n- License: " in text and "````text\n" in text, "The library notice lists no library")
+    require("\n# Third-party files in " in text, "The notice names no third-party file of the tree")
 
 
 def crate_notice(harness):

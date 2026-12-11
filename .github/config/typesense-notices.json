@@ -42,5 +42,214 @@
     "sentencepiece": {"pin": "v0.1.98", "commit": "518c57c335534d495d40d95d70199e28b4c8ce2a", "license": "Apache-2.0 AND BSD-2-Clause AND MIT AND BSD-3-Clause", "files": ["LICENSE", "third_party/absl/LICENSE", "third_party/darts_clone/LICENSE", "third_party/esaxx/LICENSE", "third_party/protobuf-lite/LICENSE"]},
     "snowball": {"pin": "master", "commit": "5254e269cb1f7e2dd6ebb0420a95a97ac89b7425", "license": "BSD-3-Clause", "files": ["COPYING"]},
     "whisper.cpp": {"pin": "022756a87204cd06c5d58f67b3708b550dcc38b0", "license": "MIT", "files": ["LICENSE"]}
+  },
+  "tree": {
+    "target": "typesense-server",
+    "components": [
+      {
+        "name": "backward-cpp",
+        "source": "https://github.com/bombela/backward-cpp",
+        "license": "MIT",
+        "files": {
+          "include/backward.hpp": "e29ff186f626228a426c858bd6e3c026e2596e66a808e4e7e543b8ac0544c8c3"
+        },
+        "text": {"comments": [0]}
+      },
+      {
+        "name": "cmdline",
+        "source": "https://github.com/tanakh/cmdline",
+        "license": "BSD-3-Clause",
+        "files": {
+          "include/cmdline.h": "de5eef99c0afbc350b4766cb1d66af13edc39be38e6b30440075df063edf31d5"
+        },
+        "text": {"comments": [0]}
+      },
+      {
+        "name": "countminsketch",
+        "source": "https://github.com/alabid/countminsketch",
+        "license": "NOASSERTION",
+        "files": {
+          "include/count_min_sketch.h": "f94f1c2a465db7b9ebaeffdf07146b018994263b866a2b2c75fd95fe6950323e"
+        },
+        "gap": "the header names this repository as its source, and the repository publishes no license."
+      },
+      {
+        "name": "dr_wav",
+        "source": "https://github.com/mackron/dr_libs",
+        "license": "Unlicense OR MIT-0",
+        "files": {
+          "include/dr_wav.h": "c0bdc364dca0ba097960f7900b7fe467505db6420607d9e203c72b1aa8429847"
+        },
+        "text": {"comments": [-1]}
+      },
+      {
+        "name": "inih",
+        "source": "https://github.com/benhoyt/inih",
+        "license": "BSD-3-Clause",
+        "files": {
+          "include/INIReader.h": "633ddcf993847612e621649c5674e0523305a16db94d85fcb2d81552530b3145"
+        },
+        "text": {"url": "https://raw.githubusercontent.com/benhoyt/inih/79471727c425cd8007d6e45133bf7d60b168f020/LICENSE.txt"}
+      },
+      {
+        "name": "JSON for Modern C++",
+        "source": "https://github.com/nlohmann/json",
+        "license": "MIT",
+        "files": {
+          "include/json.hpp": "9f05689fd14bde3877ded09181d73a10cfebfd0dc1bcac46ef8b86b92a2a3ba2"
+        },
+        "text": {"url": "https://raw.githubusercontent.com/nlohmann/json/bc889afb4c5bf1c0d8ee29ef35eaaf4c8bef8a5d/LICENSE.MIT"}
+      },
+      {
+        "name": "libart",
+        "source": "https://github.com/armon/libart",
+        "license": "BSD-3-Clause",
+        "files": {
+          "include/art.h": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "src/art.cpp": "30b9a3b1279654ceee570b0b4592a0b2ae8effe486d231838fa2f17db8b8d325"
+        },
+        "text": {"url": "https://raw.githubusercontent.com/armon/libart/301046804af165269e37da6725f5a4aec9ecc881/LICENSE"}
+      },
+      {
+        "name": "loglogbeta",
+        "source": "https://github.com/seiflotfy/loglogbeta",
+        "license": "MIT",
+        "files": {
+          "include/loglogbeta.h": "f184bdaa70dd11d48ed63d94d411331fb189b6381851da6bf52bb36c0e3496b2"
+        },
+        "text": {"url": "https://raw.githubusercontent.com/seiflotfy/loglogbeta/45ea9f5b6b9db72aa58496546521b19435acfb62/LICENSE"}
+      },
+      {
+        "name": "magic_enum",
+        "source": "https://github.com/Neargye/magic_enum",
+        "license": "MIT",
+        "files": {
+          "include/magic_enum.hpp": "902384a58e72d938ecbbfa9c04e9ce3ca4d603a5bcb623fe4fb0bd548ce7293e"
+        },
+        "text": {"comments": [0]}
+      },
+      {
+        "name": "parasort",
+        "source": "https://baserinia.github.io",
+        "license": "GPL-3.0-or-later",
+        "files": {
+          "include/parasort.h": "861460818bfd7b7fbcaf9c48bb7d8773d3e30cd0b8c4a8be295aa4fac0ffdc2f"
+        },
+        "text": {"comments": [0, 1]}
+      },
+      {
+        "name": "SIMDCompressionAndIntersection",
+        "source": "https://github.com/lemire/SIMDCompressionAndIntersection",
+        "license": "Apache-2.0",
+        "files": {
+          "include/array_utils.h": "3e784070e9378dc6b7f1b19d040af7b162c2eefe3620e7cb9c46d7dfefb83144",
+          "src/array_utils.cpp": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "text": {"url": "https://raw.githubusercontent.com/lemire/SIMDCompressionAndIntersection/b809f38b57fa65384166c7c1d83056395a1ff3e5/LICENSE"}
+      },
+      {
+        "name": "Sole",
+        "source": "https://github.com/r-lyeh/sole",
+        "license": "Zlib",
+        "files": {
+          "include/sole.hpp": "05a577d3d8cc75128d94931dd4202a24c412bf1d58a69d6ef90802507eca7124"
+        },
+        "text": {"url": "https://raw.githubusercontent.com/r-lyeh/sole/95612e5cda1accc0369a51edfe0f32bfb4bee2a0/LICENSE"}
+      },
+      {
+        "name": "sparsepp",
+        "source": "https://github.com/greg7mdp/sparsepp",
+        "license": "BSD-3-Clause",
+        "files": {
+          "include/sparsepp.h": "bd9ccd49dced9f4ca8ea1484ac4a3c4b67a24bd341bfdeba8dd7850016e6c2fc"
+        },
+        "text": {"comments": [0]}
+      },
+      {
+        "name": "sse2neon",
+        "source": "https://github.com/DLTcollab/sse2neon",
+        "license": "MIT",
+        "files": {
+          "include/sse2neon.h": "2b2fc68ea7dd8167f652299da30fc4e9e2c0c1723ca5abf7adbbd4df98157dc5"
+        },
+        "text": {"comments": [1]}
+      },
+      {
+        "name": "Stack Exchange answers",
+        "source": "https://stackoverflow.com",
+        "license": "CC-BY-SA-3.0 AND CC-BY-SA-4.0",
+        "files": {
+          "include/field.h": "08a4d62f706f534af7ad8c7160420ad6bd99231b58e66f75ec09c4dcca3134e7",
+          "include/string_utils.h": "ace7390fb54277e4a1c0a7f76121f5a845829b10a89c7e1c58b965663540a205",
+          "include/system_metrics.h": "6b4ab015de9975c193d9cf5bdf430f406103cdcc669dcded1fe189d8a8a32507",
+          "src/filter.cpp": "2443d3ca2516d1cdc520f4d19ab5bbe32ff1d6b64afee412de061b743b75bfb7",
+          "src/http_client.cpp": "4b2c543b6057bba0871c1c4cd88054364326637cf7e296088c9e461976b38dab",
+          "src/id_list.cpp": "4346667c2a9d2c3d4a6c40fb70ab81ec6404920153a755fddedfd695c43d0b35",
+          "src/posting_list.cpp": "4346667c2a9d2c3d4a6c40fb70ab81ec6404920153a755fddedfd695c43d0b35"
+        },
+        "text": {"notice": "These files adapt or credit answers posted on Stack Overflow and Server Fault. Contributions to those sites are licensed under Creative Commons Attribution-ShareAlike, in the version each answer states: CC BY-SA 3.0, https://creativecommons.org/licenses/by-sa/3.0/, or CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/.\n\n- https://stackoverflow.com/a/236180 by Shadow2531, CC BY-SA 3.0, in include/string_utils.h\n- https://stackoverflow.com/a/423914 by Staale, CC BY-SA 3.0, in src/filter.cpp\n- https://stackoverflow.com/a/1220393 by Evan Teran, CC BY-SA 3.0, in include/field.h\n- https://stackoverflow.com/a/2845275 by paercebal, CC BY-SA 4.0, in include/string_utils.h\n- https://stackoverflow.com/a/25509185 by Yakk - Adam Nevraumont, CC BY-SA 3.0, in src/id_list.cpp and src/posting_list.cpp\n- https://stackoverflow.com/a/27952689 by Yakk - Adam Nevraumont, CC BY-SA 4.0, in include/string_utils.h\n- https://stackoverflow.com/a/32595923 by kometen, CC BY-SA 3.0, in include/string_utils.h\n- https://stackoverflow.com/a/34571089 by Manuel Martinez, CC BY-SA 4.0, in include/string_utils.h\n- https://stackoverflow.com/a/36000453 by elxala, CC BY-SA 4.0, in include/string_utils.h\n- https://stackoverflow.com/a/52173118 by Massimo, CC BY-SA 4.0, in include/system_metrics.h\n- https://serverfault.com/a/722646 by Timmmm, CC BY-SA 4.0, in src/http_client.cpp"}
+      },
+      {
+        "name": "ThreadPool",
+        "source": "https://github.com/jhasse/ThreadPool",
+        "license": "Zlib",
+        "files": {
+          "include/threadpool.h": "f77e11087ac71618acaf3e64d570c2f888c3543818fb15d3c32e66f08de23da3"
+        },
+        "text": {"url": "https://raw.githubusercontent.com/jhasse/ThreadPool/578ba49c92485f4a1e2de545918d6d0f4caaf369/COPYING"}
+      },
+      {
+        "name": "timsort",
+        "source": "https://github.com/timsort/cpp-TimSort",
+        "license": "MIT",
+        "files": {
+          "include/timsort.hpp": "eafd47da34bf3c94b15b969d21dc4b10cd4d3ee7b33e7693c61e663fd1a8e83c"
+        },
+        "text": {"comments": [0]}
+      },
+      {
+        "name": "array-hash",
+        "source": "https://github.com/Tessil/array-hash",
+        "license": "MIT",
+        "files": {
+          "include/tsl/array-hash/array_growth_policy.h": "fa5b7057a6e1ffe6f9a99d20f33c4cb49aef38b3afd45ce049164bfa40a6f4fd",
+          "include/tsl/array-hash/array_hash.h": "ed915bf70c7457cdb960d6d020f4a6d5e7282684f2fdcb28de862eef18d8823a",
+          "include/tsl/array-hash/array_map.h": "fa5b7057a6e1ffe6f9a99d20f33c4cb49aef38b3afd45ce049164bfa40a6f4fd",
+          "include/tsl/array-hash/array_set.h": "fa5b7057a6e1ffe6f9a99d20f33c4cb49aef38b3afd45ce049164bfa40a6f4fd"
+        },
+        "text": {"comments": [0]}
+      },
+      {
+        "name": "hat-trie",
+        "source": "https://github.com/Tessil/hat-trie",
+        "license": "MIT",
+        "files": {
+          "include/tsl/htrie_hash.h": "ed915bf70c7457cdb960d6d020f4a6d5e7282684f2fdcb28de862eef18d8823a",
+          "include/tsl/htrie_map.h": "fa5b7057a6e1ffe6f9a99d20f33c4cb49aef38b3afd45ce049164bfa40a6f4fd",
+          "include/tsl/htrie_set.h": "fa5b7057a6e1ffe6f9a99d20f33c4cb49aef38b3afd45ce049164bfa40a6f4fd"
+        },
+        "text": {"comments": [0]}
+      },
+      {
+        "name": "wyhash",
+        "source": "https://github.com/wangyi-fudan/wyhash",
+        "license": "Unlicense",
+        "files": {
+          "include/wyhash_v5.h": "315c4f971aa03bbca31306d375a24397581c3d8c4561001e87d3587a17867e92"
+        },
+        "text": {"url": "https://raw.githubusercontent.com/wangyi-fudan/wyhash/e4764a0b637d34d3421a7760affada9288b625a8/LICENSE"}
+      }
+    ],
+    "own": {
+      "include/api_acl.h": {"credits": "7c67293e8905edf3ecd4d27f5ea9ed87de046856302bfe4ada81c67a7dc14a13", "reason": "Its comment writes an IPv6 address as an example URL."},
+      "include/diversity.h": {"credits": "1f8cf7ef38e556c056e56ab086f4c024b34c2d3a7044be67a13c23c629698cf2", "reason": "Its comments link issues of sparsepp and magic_enum about their use."},
+      "include/tdigest.h": {"credits": "b3994f3dc0cf35f427efaec969285e881ebda0b5d3e1a15781c5c138ef4d662f", "reason": "Typesense's own t-digest, whose comments cite the paper and an article describing it."},
+      "src/http_server.cpp": {"credits": "55d270f3e360d079740a5c1982364c31329dc7dbd3f3648db1bf7a0e9a66a03d", "reason": "Its comments link issues of h2o and curl about the behaviours it works around."},
+      "src/index.cpp": {"credits": "93d0b8706dafe7f09bc791cd6b34c264618630a5d23b3cea045cccd5f22a0fa4", "reason": "Its comments link Stack Overflow questions as references, naming no answer."},
+      "src/main/typesense_server.cpp": {"credits": "e7dc52e62d8852c835b17bbedc382967c601c6a6d24e19dae869cb3396179f06", "reason": "Its comments link a jemalloc issue and a ClickHouse pull request about allocator settings."},
+      "src/raft_server.cpp": {"credits": "4bfbde24aa3e65d2a36ca6d6faba13c8b6e5508cd9fa870469acb5b186ecd911", "reason": "Its comment links a braft issue it works around."},
+      "src/system_metrics.cpp": {"credits": "2900626c0e1a7e6766c5b1f466df0a0dca6a42006f9ed10232bb3a8cfc767507", "reason": "Its comments link jemalloc's documentation and the line of Redis whose fragmentation ratio formula it follows."},
+      "src/typesense_server_utils.cpp": {"credits": "ff63d0cc38d4c7d8ec5d3e0b1215b2cc69dae1116995d4d32c909c320fcbd559", "reason": "Its comment links a jemalloc issue about an allocator setting."}
+    }
   }
 }

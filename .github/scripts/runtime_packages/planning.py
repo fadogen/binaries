@@ -26,6 +26,7 @@ from .sources import (
     vp_platform_package,
     vp_release,
 )
+from .tree_notices import plan_tree_notices
 
 
 def packager_digest():
@@ -34,7 +35,7 @@ def packager_digest():
             "native": native_packager_digest(),
             "runtime": {
                 name: file_digest(Path(__file__).parent / name)
-                for name in ["bazel.py", "build.py", "crates.py"]
+                for name in ["bazel.py", "build.py", "crates.py", "tree_notices.py"]
             },
             "crate-notices": file_digest(CRATE_NOTICES),
             "library-notices": file_digest(LIBRARY_NOTICES),
@@ -185,16 +186,23 @@ def plan(config, cache, *, tools=None):
                         tool, licenses[tool], cache, tag=release["tag_name"]
                     )
                     [tree] = declared[release["tag_name"]]
-                    notices[release["tag_name"]] = plan_notices(
-                        workspace_of(cache.content(tree)), library_configuration(), cache
+                    notices[release["tag_name"]] = (
+                        plan_notices(workspace_of(cache.content(tree)), library_configuration(), cache),
+                        plan_tree_notices(tree, cache.content(tree), library_configuration(), cache),
                     )
-                    mirrored[release["tag_name"]] = mirrored_sources(notices[release["tag_name"]], cache)
-                package["notices"] = for_target(notices[release["tag_name"]], target["os"])
-                libraries = mirrored[release["tag_name"]]
+                    mirrored[release["tag_name"]] = mirrored_sources(notices[release["tag_name"]][0], cache)
+                libraries, files = notices[release["tag_name"]]
+                package["notices"] = for_target(libraries, target["os"])
+                package["tree_notices"] = files
+                linked_sources = mirrored[release["tag_name"]]
                 package["corresponding_sources"] = unique(
                     [
                         *declared[release["tag_name"]],
-                        *[libraries[row["name"]] for row in package["notices"] if row["name"] in libraries],
+                        *[
+                            linked_sources[row["name"]]
+                            for row in package["notices"]
+                            if row["name"] in linked_sources
+                        ],
                     ]
                 )
             else:

@@ -231,7 +231,19 @@ class LibraryNoticeTests(unittest.TestCase):
     def test_the_notice_reproduces_each_license_of_a_target(self):
         notices, cache = self.plan()
         destination = self.directory / "THIRD_PARTY.md"
-        generate(for_target(notices, "linux"), cache.content, "Typesense 30.2", "linux-x86_64", destination)
+        tree = tar_gz({"typesense-30.2/BUILD": ""})
+        (self.directory / f"{hashlib.sha256(tree).hexdigest()}.tar.gz").write_bytes(tree)
+        files = {
+            "archive": {
+                "url": "https://tree.test",
+                "sha256": hashlib.sha256(tree).hexdigest(),
+                "prefix": "typesense-30.2",
+            },
+            "components": [],
+        }
+        generate(
+            for_target(notices, "linux"), files, cache.content, "Typesense 30.2", "linux-x86_64", destination
+        )
         text = destination.read_text()
         self.assertTrue(
             text.startswith("# Libraries in Typesense 30.2\n\nThe linux-x86_64 build of Typesense 30.2")
@@ -241,8 +253,10 @@ class LibraryNoticeTests(unittest.TestCase):
         self.assertIn("### COPYING-LGPLV3\n\n````text\nGNU LESSER GENERAL PUBLIC LICENSE\n````", text)
         self.assertIn("````text\n/* zlib.h\n  Copyright (C) 1995 Jean-loup Gailly */\n````", text)
         no_file = [{**notices[0], "files": []}]
-        generate(no_file, cache.content, "Typesense 30.2", "linux-x86_64", destination)
+        generate(no_file, files, cache.content, "Typesense 30.2", "linux-x86_64", destination)
         self.assertIn("The repository carries no license file at this revision.", destination.read_text())
+        # The third-party files of the tree follow the libraries.
+        self.assertIn("\n# Third-party files in Typesense 30.2\n", destination.read_text())
 
     def test_the_workspace_is_read_from_the_root_of_the_source_archive(self):
         archive = self.directory / "typesense.tar.gz"

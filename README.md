@@ -48,7 +48,7 @@ architectures. PHP also uses a Windows x64 runner to execute its CLI and CGI.
 | --- | --- | --- |
 | Composer | Official PHAR and SHA-256 | Version, project validation, offline installation |
 | Garage | Homebrew bottles with runtime dependencies | Single-node S3 upload/download, restart, persisted object |
-| Typesense | Official macOS/Linux archives, with the GPL-3.0 text of the release tag and the license files of the libraries its `WORKSPACE` links | Health, version, collection indexing, search after restart |
+| Typesense | Official macOS/Linux archives, with the GPL-3.0 text of the release tag, the license files of the libraries its `WORKSPACE` links and the license texts of the third-party files its server compiles from its own tree | Health, version, collection indexing, search after restart |
 | sshpass | Homebrew macOS ARM64 bottle | Version and controlling-terminal password exchange |
 | Reverb | Committed source and Composer lock from [`fouteox/fadogen-reverb`](https://github.com/fouteox/fadogen-reverb) | WebSocket upgrade, subscription, signed event broadcast, restart |
 | vp | npm platform packages of [vite-plus](https://github.com/voidzero-dev/vite-plus), checked against npm's SHA-512, with the MIT text of the release tag, on Windows x64 too | Self-setup probe, self-setup into a fresh home, version of the installed command |
