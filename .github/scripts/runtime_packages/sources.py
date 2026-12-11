@@ -96,18 +96,23 @@ def stable_release(document):
     return version
 
 
-def windows_php_source(document, major):
+WINDOWS_RELEASES = "https://windows.php.net/downloads/releases/"
+
+
+def windows_php_source(document, major, *, thread_safe=False):
+    """The x64 ZIP windows.php.net built of a branch's release, without or with thread safety."""
     release = document[major]
     version = release["version"]
     version_key(version)
     if not version.startswith(major + "."):
         raise ValueError("PHP Windows release differs from its branch")
-    variants = [key for key in release if re.fullmatch(r"nts-vs[0-9]+-x64", key)]
+    flavor = "ts" if thread_safe else "nts"
+    variants = [key for key in release if re.fullmatch(flavor + r"-vs[0-9]+-x64", key)]
     if len(variants) != 1:
-        raise ValueError("Missing or ambiguous PHP Windows NTS x64 build")
+        raise ValueError(f"Missing or ambiguous PHP Windows {flavor.upper()} x64 build")
     abi = variants[0].split("-")[1]
     archive = release[variants[0]]["zip"]
-    expected = f"php-{version}-nts-Win32-{abi}-x64.zip"
+    expected = f"php-{version}-{'' if thread_safe else 'nts-'}Win32-{abi}-x64.zip"
     if archive.get("path") != expected or not re.fullmatch(r"[a-f0-9]{64}", archive.get("sha256", "")):
         raise ValueError("Invalid Windows PHP archive path or checksum")
     return {
@@ -115,7 +120,50 @@ def windows_php_source(document, major):
         "version": version,
         "abi": abi,
         "sha256": archive["sha256"],
-        "url": "https://windows.php.net/downloads/releases/" + expected,
+        "url": WINDOWS_RELEASES + expected,
+    }
+
+
+def windows_devel_source(document, major):
+    """The devel pack of a branch's thread-safe Windows build: PHP's headers and import library."""
+    php = windows_php_source(document, major, thread_safe=True)
+    pack = document[major][f"ts-{php['abi']}-x64"].get("devel_pack") or {}
+    expected = f"php-devel-pack-{php['version']}-Win32-{php['abi']}-x64.zip"
+    if pack.get("path") != expected or not re.fullmatch(r"[a-f0-9]{64}", pack.get("sha256", "")):
+        raise ValueError("Invalid Windows PHP devel pack path or checksum")
+    return {
+        "name": "php-devel",
+        "version": php["version"],
+        "sha256": pack["sha256"],
+        "url": WINDOWS_RELEASES + expected,
+    }
+
+
+def go_release(document):
+    """The latest stable Go release, as the ZIP of its windows-amd64 toolchain."""
+    releases = [row for row in document if row.get("stable")]
+    if not releases:
+        raise ValueError("go.dev lists no stable Go release")
+    version = releases[0].get("version", "")
+    if not re.fullmatch(r"go[0-9]+\.[0-9]+(?:\.[0-9]+)?", version):
+        raise ValueError("Invalid Go release")
+    archives = [
+        row
+        for row in releases[0].get("files", [])
+        if row.get("os") == "windows" and row.get("arch") == "amd64" and row.get("kind") == "archive"
+    ]
+    if len(archives) != 1:
+        raise ValueError("Missing or ambiguous Go archive for windows-amd64")
+    archive = archives[0]
+    if archive.get("filename") != f"{version}.windows-amd64.zip" or not re.fullmatch(
+        r"[a-f0-9]{64}", archive.get("sha256", "")
+    ):
+        raise ValueError("Invalid Go archive name or checksum")
+    return {
+        "name": "go",
+        "version": version.removeprefix("go"),
+        "sha256": archive["sha256"],
+        "url": f"https://go.dev/dl/{archive['filename']}",
     }
 
 
