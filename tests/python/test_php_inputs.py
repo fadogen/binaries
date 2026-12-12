@@ -228,7 +228,13 @@ class PhpInputTests(unittest.TestCase):
                 self.assertEqual(result["SPC_CMD_VAR_FRANKENPHP_GO_TAGS"], "nomercure")
 
     def test_downloaded_pinned_sources_must_match_their_planned_bytes(self):
-        fixed = {"name": "icu", "artifact": "icu", "version": "79.1", "url": "https://x.test/icu.tgz"}
+        fixed = {
+            "name": "icu",
+            "artifact": "icu",
+            "fix": True,
+            "version": "79.1",
+            "url": "https://x.test/icu.tgz",
+        }
         package = PACKAGE | {"components": [*PACKAGE["components"], fixed | {"sha256": "c" * 64}]}
         check_pinned_sources(
             package,
@@ -247,6 +253,14 @@ class PhpInputTests(unittest.TestCase):
                     {"name": "icu", "kind": "source", "sha256": "d" * 64},
                 ],
             )
+        # A target that does not link ICU downloads none.
+        check_pinned_sources(
+            package,
+            [
+                {"name": "php-src", "kind": "source", "sha256": "a" * 64},
+                {"name": "ext-xdebug", "kind": "source", "sha256": "b" * 64},
+            ],
+        )
         planned = [
             {"name": "php-src", "kind": "source", "sha256": "a" * 64},
             {"name": "ext-xdebug", "kind": "source", "sha256": "b" * 64},
@@ -751,7 +765,9 @@ class PinnedVersionTests(unittest.TestCase):
             record_versions(Path(temporary), {"icu": row}, "its planned URL")
 
     def test_a_pinned_source_is_downloaded_from_its_planned_url(self):
-        fixed = self.ICU | {"name": "icu", "artifact": "icu", "sha256": "c" * 64}
+        from runtime_packages.php import pinned_artifacts
+
+        fixed = self.ICU | {"name": "icu", "artifact": "icu", "fix": True, "sha256": "c" * 64}
         package = PACKAGE | {"components": [*PACKAGE["components"], fixed]}
         arguments = download_arguments("/test/spc", package)
         self.assertIn(f"--custom-url=icu:{self.ICU['url']}", arguments)
@@ -759,8 +775,22 @@ class PinnedVersionTests(unittest.TestCase):
         check_provenance(
             package, [*pinned(), ("icu", "source", None, entry("source", {"url": self.ICU["url"]}))], {}
         )
-        with self.assertRaisesRegex(ValueError, "did not download icu"):
-            check_provenance(package, pinned(), {})
+        with self.assertRaisesRegex(ValueError, "icu from its planned URL"):
+            check_provenance(
+                package,
+                [*pinned(), ("icu", "source", None, entry("source", {"url": "https://x.test/77.tgz"}))],
+                {},
+            )
+        # A fix replaces SPC's source only where the target downloads that library,
+        # PHP 8.6 leaving out the extensions that link unixODBC for instance.
+        check_provenance(package, pinned(), {})
+        self.assertEqual(
+            sorted(pinned_artifacts(package, {"php-src", "ext-xdebug"})), ["ext-xdebug", "php-src"]
+        )
+        self.assertEqual(sorted(pinned_artifacts(package)), ["ext-xdebug", "icu", "php-src"])
+        # php-src and Xdebug have no such exception.
+        with self.assertRaisesRegex(ValueError, "did not download ext-xdebug"):
+            check_provenance(package, pinned()[:1], {})
 
 
 class DowngradeTests(unittest.TestCase):

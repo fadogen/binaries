@@ -180,9 +180,19 @@ def check_fixes(spc):
     return sources
 
 
-def pinned_artifacts(package):
-    """The plan components SPC downloads from their planned URL, by the SPC artifact each replaces."""
-    return {item["artifact"]: item for item in package["components"] if "artifact" in item}
+def pinned_artifacts(package, downloaded=None):
+    """The plan components SPC downloads from their planned URL, by the SPC artifact each replaces.
+
+    A source `spc.fixes` pins replaces SPC's only where the target needs that
+    library: given `downloaded`, the sources SPC locked, the fixes it left out
+    are left out. php-src and Xdebug stay, as the target always downloads them.
+    """
+    return {
+        item["artifact"]: item
+        for item in package["components"]
+        if "artifact" in item
+        and (downloaded is None or not item.get("fix") or item["artifact"] in downloaded)
+    }
 
 
 def supported_branches(document, configured):
@@ -333,7 +343,7 @@ def php_plan(config, targets, cache):
         go = go_release(get_json("https://go.dev/dl/?mode=json"))
     spc_version = config["spc"]["version"]
     fixed_sources = [
-        {"name": name, "artifact": name, "version": row["version"], **cache.source(row["url"])}
+        {"name": name, "artifact": name, "fix": True, "version": row["version"], **cache.source(row["url"])}
         for name, row in sorted(check_fixes(config["spc"]).items())
     ]
     spc_source = {
@@ -902,7 +912,8 @@ def check_provenance(package, lock, declared, taken=None):
     Each artifact the plan pins comes from its planned URL, and each source in
     `taken` from the archive the catalogue ships for it.
     """
-    pinned = {artifact: item["url"] for artifact, item in pinned_artifacts(package).items()}
+    downloaded = {name for name, kind, _, _ in lock if kind == "source"}
+    pinned = {artifact: item["url"] for artifact, item in pinned_artifacts(package, downloaded).items()}
     planned = pinned | {name: row["url"] for name, row in (taken or {}).items()}
     for name, kind, platform, entry in lock:
         config = entry.get("config")
@@ -924,7 +935,7 @@ def check_provenance(package, lock, declared, taken=None):
             raise ValueError(f"SPC downloaded {name} from a mirror instead of upstream")
         if not custom_download(expected) and config != expected:
             raise ValueError(f"SPC downloaded {name} from a location it does not declare")
-    missing = set(pinned) - {name for name, kind, _, _ in lock if kind == "source"}
+    missing = set(pinned) - downloaded
     if missing:
         raise ValueError("SPC did not download " + ", ".join(sorted(missing)))
 
@@ -1084,7 +1095,8 @@ def prepare(package, workspace, cache, published=None, sibling=None):
         spc_download(go_download_arguments(spc), workspace, anonymous)
     if package["os"] == "linux":
         spc_download(toolchain_download_arguments(spc), workspace, anonymous)
-    record_versions(workspace / "downloads", pinned, "its planned URL")
+    downloaded = {name for name, kind, _, _ in download_lock(workspace / "downloads") if kind == "source"}
+    record_versions(workspace / "downloads", pinned_artifacts(package, downloaded), "its planned URL")
     lock = download_lock(workspace / "downloads")
     names = sorted({name for name, *_ in lock} - set(pinned))
     check_provenance(package, lock, declared_artifacts(spc, names, workspace, anonymous), taken)
@@ -1339,7 +1351,7 @@ def recipe_commit():
 
 def check_pinned_sources(package, sources):
     downloaded = {row["name"]: row["sha256"] for row in sources if row["kind"] == "source"}
-    for artifact, item in pinned_artifacts(package).items():
+    for artifact, item in pinned_artifacts(package, set(downloaded)).items():
         if downloaded.get(artifact) != item["sha256"]:
             raise ValueError(f"Downloaded {item['name']} differs from its planned checksum")
 

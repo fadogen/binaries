@@ -125,8 +125,8 @@ concurrency group, described with the
   A fix SPC has merged but not yet released reaches the build through
   `spc.fixes` in `php.json`. Its `sources` pin the release of each library whose
   SPC recipe resolves an older one: the plan hashes the archive, SPC downloads it
-  from that URL like php-src, and the lock records the pinned version, which the
-  stale report reads. A recipe whose build must change too has a class in
+  from that URL like php-src wherever the target links the library, and the lock
+  records the pinned version, which the stale report reads. A recipe whose build must change too has a class in
   `.github/config/spc-registry`, a registry every SPC command loads after SPC's
   own through `SPC_REGISTRIES`. SPC 3.0.0 takes only builds from it: every
   download is settled before an outside registry loads. `spc.fixes.release` names
