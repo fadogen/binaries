@@ -122,6 +122,21 @@ concurrency group, described with the
   set, and a failed source never falls back to a prebuilt library. Only build
   tools come prebuilt: pkg-config, and Zig on Linux, which SPC's doctor installs
   into the workspace from its recipes.
+  A fix SPC has merged but not yet released reaches the build through
+  `spc.fixes` in `php.json`. Its `sources` pin the release of each library whose
+  SPC recipe resolves an older one: the plan hashes the archive, SPC downloads it
+  from that URL like php-src wherever the target links the library, and the lock
+  records the pinned version, which the stale report reads. A recipe whose build must change too has a class in
+  `.github/config/spc-registry`, a registry every SPC command loads after SPC's
+  own through `SPC_REGISTRIES`. SPC 3.0.0 takes only builds from it: every
+  download is settled before an outside registry loads. `spc.fixes.release` names
+  the SPC release the fixes were written for: the plan refuses another, so
+  raising `spc.version` means removing each fix the new release ships, then
+  `spc.fixes` and the registry once none is left. For SPC 3.0.0 they pin ICU
+  79.1, unixODBC 2.3.14 and SQLite 3.55.0, build SQLite with the autosetup
+  arguments of SPC's v3 branch, and build ICU on macOS without the link time
+  optimization its `runConfigureICU` turns on there: a PHP linked against that
+  bitcode stops exporting the functions Xdebug looks up when it loads.
   Preparation runs the doctor, then the downloads, then reads SPC's download lock,
   `downloads/.cache.json`. The snapshot records each artifact's kind, version and
   bytes, checked against the hash SPC locked. Each artifact must come from the

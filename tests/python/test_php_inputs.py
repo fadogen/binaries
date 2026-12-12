@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
 from native_packages.common import write_json
 from runtime_packages.php import (
     LINUX_TARGETS,
+    SPC_REGISTRY,
+    check_fixes,
     check_pinned_sources,
     check_provenance,
     declared_artifacts,
@@ -39,8 +41,8 @@ PACKAGE = {
     "extensions": ["curl"],
     "shared_extensions": ["xdebug"],
     "components": [
-        {"name": "php-src", "url": PHP_SRC, "sha256": "a" * 64},
-        {"name": "xdebug", "url": XDEBUG, "sha256": "b" * 64},
+        {"name": "php-src", "artifact": "php-src", "version": "8.5.10", "url": PHP_SRC, "sha256": "a" * 64},
+        {"name": "xdebug", "artifact": "ext-xdebug", "version": "3.5.3", "url": XDEBUG, "sha256": "b" * 64},
         {"name": "spc", "url": "https://github.com/crazywhalecc/static-php-cli/releases/spc.tar.gz"},
     ],
 }
@@ -131,6 +133,7 @@ class PhpInputTests(unittest.TestCase):
             "SPC_EXTRA_PHP_VARS": "ac_cv_func_epoll_pwait2=yes",
             "SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES": "--with github.com/dunglas/mercure/caddy",
             "SPC_CMD_VAR_FRANKENPHP_GO_TAGS": "",
+            "SPC_REGISTRIES": "/elsewhere/spc.registry.json",
         }
         with patch.dict(os.environ, inherited):
             authenticated = environment(PACKAGE, github_token=True)
@@ -145,6 +148,8 @@ class PhpInputTests(unittest.TestCase):
             # PHP's own build has no Caddy, whatever the environment says.
             self.assertNotIn("SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES", result)
             self.assertNotIn("SPC_CMD_VAR_FRANKENPHP_GO_TAGS", result)
+            # Every SPC command loads the recipes of the repository's registry, and no other.
+            self.assertEqual(result["SPC_REGISTRIES"], str(SPC_REGISTRY))
         self.assertNotIn("GITHUB_TOKEN", anonymous)
         self.assertEqual(anonymous["SPC_TARGET"], "x86_64-linux-gnu.2.17")
         arm = environment(PACKAGE | {"arch": "arm64"}, github_token=False)
@@ -159,6 +164,57 @@ class PhpInputTests(unittest.TestCase):
         self.assertEqual(anonymous["SPC_EXTRA_PHP_VARS"], "ac_cv_have_decl_epoll_pwait2=no")
         self.assertNotIn("SPC_EXTRA_PHP_VARS", macos)
 
+    def test_spc_fixes_stay_only_for_the_release_they_were_written_for(self):
+        sources = {"icu": {"version": "79.1", "url": "https://example.test/icu4c-79.1-sources.tgz"}}
+        self.assertEqual(
+            check_fixes({"version": "3.0.0", "fixes": {"release": "3.0.0", "sources": sources}}), sources
+        )
+        with self.assertRaisesRegex(ValueError, "written for SPC 3.0.0, not 3.0.1"):
+            check_fixes({"version": "3.0.1", "fixes": {"release": "3.0.0", "sources": sources}})
+        with self.assertRaisesRegex(ValueError, "registry needs `spc.fixes`"):
+            check_fixes({"version": "3.0.0"})
+        for fixes in [
+            {"release": "3.0.0", "sources": {"icu": {"version": "79.1"}}},
+            {"release": "3.0.0", "sources": {"icu": sources["icu"] | {"version": "latest"}}},
+            {"release": "3.0.0", "sources": {"icu": sources["icu"] | {"url": "http://example.test/icu.tgz"}}},
+            {"release": "3.0.0", "sources": [], "registry": "3.0.0"},
+            ["3.0.0"],
+        ]:
+            with self.subTest(fixes=fixes), self.assertRaisesRegex(ValueError, "no valid `spc.fixes`"):
+                check_fixes({"version": "3.0.0", "fixes": fixes})
+        with patch("runtime_packages.php.SPC_REGISTRY", Path("/nowhere/spc.registry.json")):
+            self.assertEqual(check_fixes({"version": "3.0.1"}), {})
+            with self.assertRaisesRegex(ValueError, "holds no fix"):
+                check_fixes({"version": "3.0.1", "fixes": {"release": "3.0.1"}})
+            self.assertNotIn("SPC_REGISTRIES", environment(PACKAGE, github_token=False))
+
+    def test_the_spc_registry_only_replaces_builds(self):
+        # SPC 3.0.0 settles every download before an outside registry loads,
+        # so a recipe there would change what SPC reports, not what it downloads.
+        registry = json.loads(SPC_REGISTRY.read_text())
+        root = SPC_REGISTRY.parent
+        self.assertEqual(set(registry), {"name", "package"})
+        self.assertEqual(set(registry["package"]), {"classes"})
+        self.assertEqual(
+            sorted(path.name for path in root.iterdir()),
+            sorted(["spc.registry.json", *registry["package"]["classes"].values()]),
+        )
+        for name, path in registry["package"]["classes"].items():
+            with self.subTest(file=path):
+                namespace, _, short = name.rpartition("\\")
+                text = (root / path).read_text()
+                self.assertIn(f"namespace {namespace};", text)
+                self.assertIn(f"class {short}\n", text)
+                self.assertIn("#[BuildFor(", text)
+
+    def test_pinned_sources_name_a_version_the_stale_report_can_order(self):
+        config = json.loads((SPC_REGISTRY.parents[1] / "php.json").read_text())
+        sources = check_fixes(config["spc"])
+        for name, row in sources.items():
+            with self.subTest(source=name):
+                self.assertRegex(row["version"], r"^[0-9]+(\.[0-9]+)+$")
+                self.assertIn(name, config["homebrew"])
+
     def test_frankenphp_links_no_agpl_module(self):
         # SPC's env.ini adds Mercure and Vulcain, both under the AGPL.
         inherited = {"SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES": "--with github.com/dunglas/mercure/caddy"}
@@ -172,6 +228,39 @@ class PhpInputTests(unittest.TestCase):
                 self.assertEqual(result["SPC_CMD_VAR_FRANKENPHP_GO_TAGS"], "nomercure")
 
     def test_downloaded_pinned_sources_must_match_their_planned_bytes(self):
+        fixed = {
+            "name": "icu",
+            "artifact": "icu",
+            "fix": True,
+            "version": "79.1",
+            "url": "https://x.test/icu.tgz",
+        }
+        package = PACKAGE | {"components": [*PACKAGE["components"], fixed | {"sha256": "c" * 64}]}
+        check_pinned_sources(
+            package,
+            [
+                {"name": "php-src", "kind": "source", "sha256": "a" * 64},
+                {"name": "ext-xdebug", "kind": "source", "sha256": "b" * 64},
+                {"name": "icu", "kind": "source", "sha256": "c" * 64},
+            ],
+        )
+        with self.assertRaisesRegex(ValueError, "Downloaded icu"):
+            check_pinned_sources(
+                package,
+                [
+                    {"name": "php-src", "kind": "source", "sha256": "a" * 64},
+                    {"name": "ext-xdebug", "kind": "source", "sha256": "b" * 64},
+                    {"name": "icu", "kind": "source", "sha256": "d" * 64},
+                ],
+            )
+        # A target that does not link ICU downloads none.
+        check_pinned_sources(
+            package,
+            [
+                {"name": "php-src", "kind": "source", "sha256": "a" * 64},
+                {"name": "ext-xdebug", "kind": "source", "sha256": "b" * 64},
+            ],
+        )
         planned = [
             {"name": "php-src", "kind": "source", "sha256": "a" * 64},
             {"name": "ext-xdebug", "kind": "source", "sha256": "b" * 64},
@@ -482,8 +571,15 @@ class CatalogueFallbackTests(unittest.TestCase):
         from runtime_packages.php import shipped_sources
 
         newer = SHIPPED_TIFF | {"version": "4.7.3"}
+        icu = {"name": "icu", "version": "release-77-1", "sha256": "a" * 64, "url": TIFF_URL}
         shipped = shipped_sources(
-            [SHIPPED_TIFF, {"name": "php-src", "version": "8.5.10", "sha256": "a" * 64, "url": TIFF_URL}],
+            # The plan pins php-src and ICU: the catalogue cannot stand in for their planned bytes.
+            {"php-src", "ext-xdebug", "icu"},
+            [
+                SHIPPED_TIFF,
+                {"name": "php-src", "version": "8.5.10", "sha256": "a" * 64, "url": TIFF_URL},
+                icu,
+            ],
             [
                 newer,
                 SHIPPED_IMAP,
@@ -498,7 +594,7 @@ class CatalogueFallbackTests(unittest.TestCase):
             SHIPPED_TIFF | {"version": 4.7},
         ]:
             with self.subTest(row=row), self.assertRaisesRegex(ValueError, "not a mirrored archive"):
-                shipped_sources([row])
+                shipped_sources(set(), [row])
 
     def test_a_source_whose_site_stays_down_comes_from_the_archive_the_catalogue_ships(self):
         with tempfile.TemporaryDirectory() as temporary, redirect_stdout(StringIO()) as output:
@@ -616,6 +712,85 @@ class CatalogueFallbackTests(unittest.TestCase):
                 down=["libtiff"],
                 served={TIFF_URL: b"other bytes"},
             )
+
+
+class PinnedVersionTests(unittest.TestCase):
+    ICU = {"version": "79.1", "url": "https://x.test/icu4c-79.1-sources.tgz"}
+
+    def lock(self, downloads, content, config, version=None):
+        path = lock_archive(downloads, "icu", content, version=version)
+        cache = json.loads((downloads / ".cache.json").read_text())
+        cache["icu"]["source"]["config"] = config
+        write_json(downloads / ".cache.json", cache)
+        return path
+
+    def test_a_pinned_source_locks_the_version_its_plan_names(self):
+        from runtime_packages.php import record_versions
+
+        with tempfile.TemporaryDirectory() as temporary:
+            downloads = Path(temporary)
+            self.lock(downloads, b"icu", {"url": self.ICU["url"]})
+            row = self.ICU | {"sha256": hashlib.sha256(b"icu").hexdigest()}
+            record_versions(downloads, {"icu": row}, "its planned URL")
+            [source] = source_snapshot(downloads)
+            self.assertEqual(source["version"], "79.1")
+
+    def test_a_pinned_source_from_elsewhere_or_with_other_bytes_fails(self):
+        from runtime_packages.php import record_versions
+
+        row = self.ICU | {"sha256": hashlib.sha256(b"icu").hexdigest()}
+        for content, config, version, message in [
+            (b"other", {"url": self.ICU["url"]}, None, "Downloaded icu differs from its planned URL"),
+            (
+                b"icu",
+                {"url": "https://mirror.test/icu.tgz"},
+                None,
+                "did not download icu from its planned URL",
+            ),
+            # SPC resolved a release of its own instead of taking the planned URL.
+            (b"icu", {"type": "ghrel", "repo": "unicode-org/icu"}, "77.1", "did not download icu"),
+        ]:
+            with (
+                self.subTest(message=message),
+                tempfile.TemporaryDirectory() as temporary,
+                self.assertRaisesRegex(ValueError, message),
+            ):
+                self.lock(Path(temporary), content, config, version)
+                record_versions(Path(temporary), {"icu": row}, "its planned URL")
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            self.assertRaisesRegex(ValueError, "did not download icu"),
+        ):
+            write_json(Path(temporary) / ".cache.json", {})
+            record_versions(Path(temporary), {"icu": row}, "its planned URL")
+
+    def test_a_pinned_source_is_downloaded_from_its_planned_url(self):
+        from runtime_packages.php import pinned_artifacts
+
+        fixed = self.ICU | {"name": "icu", "artifact": "icu", "fix": True, "sha256": "c" * 64}
+        package = PACKAGE | {"components": [*PACKAGE["components"], fixed]}
+        arguments = download_arguments("/test/spc", package)
+        self.assertIn(f"--custom-url=icu:{self.ICU['url']}", arguments)
+        self.assertEqual(sum(argument.startswith("--custom-url=") for argument in arguments), 3)
+        check_provenance(
+            package, [*pinned(), ("icu", "source", None, entry("source", {"url": self.ICU["url"]}))], {}
+        )
+        with self.assertRaisesRegex(ValueError, "icu from its planned URL"):
+            check_provenance(
+                package,
+                [*pinned(), ("icu", "source", None, entry("source", {"url": "https://x.test/77.tgz"}))],
+                {},
+            )
+        # A fix replaces SPC's source only where the target downloads that library,
+        # PHP 8.6 leaving out the extensions that link unixODBC for instance.
+        check_provenance(package, pinned(), {})
+        self.assertEqual(
+            sorted(pinned_artifacts(package, {"php-src", "ext-xdebug"})), ["ext-xdebug", "php-src"]
+        )
+        self.assertEqual(sorted(pinned_artifacts(package)), ["ext-xdebug", "icu", "php-src"])
+        # php-src and Xdebug have no such exception.
+        with self.assertRaisesRegex(ValueError, "did not download ext-xdebug"):
+            check_provenance(package, pinned()[:1], {})
 
 
 class DowngradeTests(unittest.TestCase):

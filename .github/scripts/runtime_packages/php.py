@@ -35,11 +35,6 @@ from .sources import (
     windows_php_source,
 )
 
-# SPC artifacts replaced by planned bytes, keyed by plan component. SPC resolves
-# Xdebug through PIE, which also takes pre-releases, while Windows packages use
-# the stable PECL release.
-PINNED_ARTIFACTS = {"php-src": "php-src", "xdebug": "ext-xdebug"}
-
 # Build tools SPC installs from a prebuilt binary. Nothing they contain is linked
 # into PHP; every library is compiled from its source. Go's runtime and standard
 # library do link into FrankenPHP, and their license texts ship with it.
@@ -61,6 +56,11 @@ GO_GNU_LICENSE = re.compile(r"GNU (?:AFFERO |LESSER |LIBRARY )?GENERAL PUBLIC LI
 # architecture is named: a native one also makes Zig compile for the build
 # runner's own CPU model, whose AVX-512 or SVE most machines lack.
 LINUX_TARGETS = {"x86_64": "x86_64-linux-gnu.2.17", "arm64": "aarch64-linux-gnu.2.17"}
+
+# A registry SPC loads after its own. Its classes replace the build of a
+# library whose fix SPC has merged but not yet released, and `spc.fixes` in
+# php.json names the SPC release they were written for.
+SPC_REGISTRY = Path(__file__).resolve().parents[2] / "config/spc-registry/spc.registry.json"
 
 # SPC's source at its release tag. It carries the license texts SPC ships for
 # libraries whose archives lack one.
@@ -92,6 +92,7 @@ TOOLCHAIN_VARIABLES = {
     "SPC_EXTRA_PHP_VARS",
     "SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES",
     "SPC_CMD_VAR_FRANKENPHP_GO_TAGS",
+    "SPC_REGISTRIES",
 }
 
 # SPC's env.ini adds the Caddy modules of Mercure and Vulcain to every FrankenPHP.
@@ -124,19 +125,74 @@ MACOS_LDFLAGS = ""
 
 def php_packager_digest():
     folder = Path(__file__).parent
-    return digest(
-        {
-            name: file_digest(path)
-            for name, path in {
-                "php.py": folder / "php.py",
-                "archive.py": folder.parent / "native_packages/archive.py",
-                "download.py": folder.parent / "native_packages/download.py",
-                "common.py": folder.parent / "native_packages/common.py",
-                "relocate.py": folder.parent / "native_packages/relocate.py",
-                "entitlements": folder.parent / "entitlements-php.plist",
-            }.items()
+    files = {
+        "php.py": folder / "php.py",
+        "archive.py": folder.parent / "native_packages/archive.py",
+        "download.py": folder.parent / "native_packages/download.py",
+        "common.py": folder.parent / "native_packages/common.py",
+        "relocate.py": folder.parent / "native_packages/relocate.py",
+        "entitlements": folder.parent / "entitlements-php.plist",
+    }
+    if SPC_REGISTRY.is_file():
+        root = SPC_REGISTRY.parent
+        files |= {
+            f"spc-registry/{path.relative_to(root).as_posix()}": path
+            for path in sorted(root.rglob("*"))
+            if path.is_file()
         }
-    )
+    return digest({name: file_digest(path) for name, path in files.items()})
+
+
+def check_fixes(spc):
+    """The fixes SPC has merged but not released, kept only for the release they were written for.
+
+    `spc.fixes.sources` pins the release of each library whose SPC recipe
+    resolves an older one, and the registry replaces the build of a recipe.
+    Returns the pinned sources by SPC artifact.
+    """
+    fixes = spc.get("fixes")
+    if fixes is None:
+        if SPC_REGISTRY.is_file():
+            raise ValueError("The SPC registry needs `spc.fixes` in php.json to name its SPC release")
+        return {}
+    sources = fixes.get("sources", {}) if isinstance(fixes, dict) else None
+    if (
+        not isinstance(sources, dict)
+        or set(fixes) - {"release", "sources"}
+        or not all(
+            isinstance(row, dict)
+            and set(row) == {"version", "url"}
+            and isinstance(row["version"], str)
+            and version_key(row["version"]) is not None
+            and isinstance(row["url"], str)
+            and row["url"].startswith("https://")
+            for row in sources.values()
+        )
+    ):
+        raise ValueError("php.json describes no valid `spc.fixes`")
+    if not sources and not SPC_REGISTRY.is_file():
+        raise ValueError("`spc.fixes` in php.json holds no fix: remove it")
+    if fixes.get("release") != spc["version"]:
+        raise ValueError(
+            f"The SPC fixes were written for SPC {fixes.get('release')}, not {spc['version']}: "
+            "remove each fix this release ships, then `spc.fixes` and the registry once none is left"
+        )
+    return sources
+
+
+def pinned_artifacts(package, downloaded=None):
+    """The plan components SPC downloads from their planned URL, by the SPC artifact each replaces.
+
+    A source `spc.fixes` pins replaces SPC's only where the target needs that
+    library: given `downloaded`, the sources SPC locked, the fixes it left out
+    are left out. php-src and Xdebug stay, as the target always downloads them.
+    """
+    return {
+        item["artifact"]: item
+        for item in package["components"]
+        if "artifact" in item
+        and (downloaded is None or not item.get("fix") or item["artifact"] in downloaded)
+    }
 
 
 def supported_branches(document, configured):
@@ -286,6 +342,10 @@ def php_plan(config, targets, cache):
         frankenphp_release = stable_release(get_json(FRANKENPHP_LATEST))
         go = go_release(get_json("https://go.dev/dl/?mode=json"))
     spc_version = config["spc"]["version"]
+    fixed_sources = [
+        {"name": name, "artifact": name, "fix": True, "version": row["version"], **cache.source(row["url"])}
+        for name, row in sorted(check_fixes(config["spc"]).items())
+    ]
     spc_source = {
         "name": "spc-source",
         "version": spc_version,
@@ -344,18 +404,30 @@ def php_plan(config, targets, cache):
                 if with_xdebug:
                     package["xdebug"] = xdebug
                 xdebug_url = f"https://xdebug.org/files/xdebug-{xdebug}.tgz"
+                # SPC downloads each component naming an artifact from its planned
+                # URL. It resolves Xdebug through PIE, which also takes pre-releases,
+                # while Windows packages use the stable PECL release.
                 package["components"] = [
                     {
                         "name": "php-src",
+                        "artifact": "php-src",
                         "version": version,
                         "url": f"https://www.php.net/distributions/{source['filename']}",
                         "sha256": source["sha256"],
                     },
                     *(
-                        [{"name": "xdebug", "version": xdebug, **cache.source(xdebug_url)}]
+                        [
+                            {
+                                "name": "xdebug",
+                                "artifact": "ext-xdebug",
+                                "version": xdebug,
+                                **cache.source(xdebug_url),
+                            }
+                        ]
                         if with_xdebug
                         else []
                     ),
+                    *fixed_sources,
                     {"name": "spc", "version": spc_version, **tool},
                     spc_source,
                     {
@@ -371,6 +443,10 @@ def php_plan(config, targets, cache):
                         ),
                     },
                 ]
+            for key in ["name", "artifact"]:
+                values = [row[key] for row in package["components"] if key in row]
+                if len(set(values)) != len(values):
+                    raise ValueError(f"A source pinned in `spc.fixes` takes the {key} of another component")
             packages.append(planned(package))
             if package["engine"] == "spc":
                 packages.append(planned(frankenphp_package(package, config["frankenphp"])))
@@ -497,12 +573,11 @@ def spc_packages(package):
 
 
 def download_arguments(spc, package):
-    pinned = [item for item in package["components"] if item["name"] in PINNED_ARTIFACTS]
     return [
         str(spc),
         "download",
         "--for-packages=" + ",".join(spc_packages(package)),
-        *(f"--custom-url={PINNED_ARTIFACTS[item['name']]}:{item['url']}" for item in pinned),
+        *(f"--custom-url={artifact}:{item['url']}" for artifact, item in pinned_artifacts(package).items()),
         "--without-suggests",
         # A failed source never falls back to a prebuilt library.
         "--source-only",
@@ -558,13 +633,13 @@ def failed_artifact(logs):
     return names[-1] if names else None
 
 
-def shipped_sources(*records):
+def shipped_sources(pinned, *records):
     """The archive the catalogue ships for each source, the first record naming it winning.
 
     Each record is the `sources` of a published package: every source SPC
     downloaded for it, with its version and the bytes upstream served, mirrored
-    under their SHA-256 on binaries.fadogen.app. php-src and Xdebug come from
-    planned URLs and are left out, and so is any source without a version.
+    under their SHA-256 on binaries.fadogen.app. The `pinned` artifacts come
+    from planned URLs and are left out, and so is any source without a version.
     """
     shipped = {}
     for record in records:
@@ -572,7 +647,7 @@ def shipped_sources(*records):
             if not isinstance(row, dict):
                 raise ValueError("Invalid published PHP source")
             name, version, url = row.get("name"), row.get("version"), row.get("url")
-            if name in PINNED_ARTIFACTS.values() or name == "spc-source" or version is None:
+            if name in pinned or name == "spc-source" or version is None:
                 continue
             key = SOURCE_KEY.fullmatch(url.removeprefix(MIRROR)) if isinstance(url, str) else None
             if (
@@ -633,7 +708,7 @@ def download_sources(arguments, spc, workspace, env, shipped, *, sleep=time.slee
                 raise
             taken[name] = shipped[name]
             print(f"The site of {name} failed: the download takes it from the catalogue", flush=True)
-    record_shipped_versions(workspace / "downloads", taken)
+    record_versions(workspace / "downloads", taken, "the archive the catalogue ships")
     for name, row in sorted(taken.items()):
         print(
             f"::warning::The site of {name} failed: SPC took {name} {row['version']} "
@@ -643,17 +718,19 @@ def download_sources(arguments, spc, workspace, env, shipped, *, sleep=time.slee
     return taken
 
 
-def record_shipped_versions(downloads, taken):
-    """Check each source taken from the catalogue and lock the version it ships.
+def record_versions(downloads, rows, origin):
+    """Check each source SPC downloaded from a custom URL and lock the version of its row.
 
-    SPC locks no version for a custom URL. The shipped version is the one
-    upstream's download locked for the same bytes. Returns the sources taken.
+    SPC locks no version for a custom URL. `rows` gives the URL, checksum and
+    version of each source by artifact: a source taken from the catalogue
+    ships the version upstream's download locked for the same bytes, and a
+    pinned source the version its plan names. Returns `rows`.
     """
-    if not taken:
+    if not rows:
         return {}
     downloads = Path(downloads).resolve()
     cache = read_json(downloads / ".cache.json")
-    for name, row in taken.items():
+    for name, row in rows.items():
         entry = (cache.get(name) or {}).get("source")
         if (
             not isinstance(entry, dict)
@@ -661,13 +738,13 @@ def record_shipped_versions(downloads, taken):
             or entry.get("config") != {"url": row["url"]}
             or entry.get("version") is not None
         ):
-            raise ValueError(f"SPC did not download {name} from the catalogue")
+            raise ValueError(f"SPC did not download {name} from {origin}")
         path = (downloads / str(entry.get("filename"))).resolve()
         if not path.is_relative_to(downloads) or not path.is_file() or file_digest(path) != row["sha256"]:
-            raise ValueError(f"Downloaded {name} differs from the archive the catalogue ships")
+            raise ValueError(f"Downloaded {name} differs from {origin}")
         entry["version"] = row["version"]
     write_json(downloads / ".cache.json", cache)
-    return taken
+    return rows
 
 
 def release_arguments(spc, names):
@@ -832,14 +909,11 @@ def custom_download(config):
 def check_provenance(package, lock, declared, taken=None):
     """Accept only downloads from the primary location SPC declares for each artifact.
 
-    php-src and Xdebug come from their planned URLs, and each source in `taken`
-    from the archive the catalogue ships for it.
+    Each artifact the plan pins comes from its planned URL, and each source in
+    `taken` from the archive the catalogue ships for it.
     """
-    pinned = {
-        PINNED_ARTIFACTS[item["name"]]: item["url"]
-        for item in package["components"]
-        if item["name"] in PINNED_ARTIFACTS
-    }
+    downloaded = {name for name, kind, _, _ in lock if kind == "source"}
+    pinned = {artifact: item["url"] for artifact, item in pinned_artifacts(package, downloaded).items()}
     planned = pinned | {name: row["url"] for name, row in (taken or {}).items()}
     for name, kind, platform, entry in lock:
         config = entry.get("config")
@@ -861,7 +935,7 @@ def check_provenance(package, lock, declared, taken=None):
             raise ValueError(f"SPC downloaded {name} from a mirror instead of upstream")
         if not custom_download(expected) and config != expected:
             raise ValueError(f"SPC downloaded {name} from a location it does not declare")
-    missing = set(pinned) - {name for name, kind, _, _ in lock if kind == "source"}
+    missing = set(pinned) - downloaded
     if missing:
         raise ValueError("SPC did not download " + ", ".join(sorted(missing)))
 
@@ -924,6 +998,8 @@ def environment(package, *, github_token):
     if package["service"] == "frankenphp":
         result["SPC_CMD_VAR_FRANKENPHP_XCADDY_MODULES"] = FRANKENPHP_XCADDY_MODULES
         result["SPC_CMD_VAR_FRANKENPHP_GO_TAGS"] = FRANKENPHP_GO_TAGS
+    if SPC_REGISTRY.is_file():
+        result["SPC_REGISTRIES"] = str(SPC_REGISTRY)
     return result
 
 
@@ -1007,19 +1083,22 @@ def prepare(package, workspace, cache, published=None, sibling=None):
     releases = extension_releases(spc, list(incompatible), workspace, authenticated)
     withheld = withheld_extensions(incompatible, releases)
     built = [name for name in package["extensions"] if name not in withheld]
+    pinned = pinned_artifacts(package)
     taken = download_sources(
         download_arguments(spc, package | {"extensions": built}),
         spc,
         workspace,
         authenticated,
-        shipped_sources(published, sibling),
+        shipped_sources(set(pinned), published, sibling),
     )
     if package["service"] == "frankenphp":
         spc_download(go_download_arguments(spc), workspace, anonymous)
     if package["os"] == "linux":
         spc_download(toolchain_download_arguments(spc), workspace, anonymous)
+    downloaded = {name for name, kind, _, _ in download_lock(workspace / "downloads") if kind == "source"}
+    record_versions(workspace / "downloads", pinned_artifacts(package, downloaded), "its planned URL")
     lock = download_lock(workspace / "downloads")
-    names = sorted({name for name, *_ in lock} - set(PINNED_ARTIFACTS.values()))
+    names = sorted({name for name, *_ in lock} - set(pinned))
     check_provenance(package, lock, declared_artifacts(spc, names, workspace, anonymous), taken)
     sources = source_snapshot(workspace / "downloads")
     check_downgrades(package, lock, sources, published)
@@ -1190,10 +1269,6 @@ def corresponding_sources(package, workspace, cache):
     if directory.exists():
         shutil.rmtree(directory)
     directory.mkdir()
-    # SPC locks no version for a custom URL.
-    planned = {"php-src": package["version"]}
-    if "xdebug" in package:
-        planned["ext-xdebug"] = package["xdebug"]
     entries = []
 
     def add(name, version, path, file):
@@ -1209,7 +1284,7 @@ def corresponding_sources(package, workspace, cache):
         for name, kind, _, entry in download_lock(downloads):
             if kind != "source":
                 continue
-            version = entry.get("version") or planned.get(name)
+            version = entry.get("version")
             if entry["cache_type"] == "git":
                 root = f"{name}-{entry['hash'][:12]}"
                 path = tree_archive(downloads / entry["dirname"], root, Path(temporary) / f"{root}.tar.gz")
@@ -1276,11 +1351,8 @@ def recipe_commit():
 
 def check_pinned_sources(package, sources):
     downloaded = {row["name"]: row["sha256"] for row in sources if row["kind"] == "source"}
-    for item in package["components"]:
-        if (
-            item["name"] in PINNED_ARTIFACTS
-            and downloaded.get(PINNED_ARTIFACTS[item["name"]]) != item["sha256"]
-        ):
+    for artifact, item in pinned_artifacts(package, set(downloaded)).items():
+        if downloaded.get(artifact) != item["sha256"]:
             raise ValueError(f"Downloaded {item['name']} differs from its planned checksum")
 
 

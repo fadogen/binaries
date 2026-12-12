@@ -54,7 +54,13 @@ def php_package(*, major="8.5", version="8.5.10", os_name="linux", arch="x86_64"
         "incompatible": {},
         "xdebug": "3.5.1",
         "components": [
-            {"name": "php-src", "url": "https://www.php.net/distributions/php.tar.xz", "sha256": "b" * 64},
+            {
+                "name": "php-src",
+                "artifact": "php-src",
+                "version": version,
+                "url": "https://www.php.net/distributions/php.tar.xz",
+                "sha256": "b" * 64,
+            },
             {"name": "recipe", "sha256": "c" * 64},
         ],
     }
@@ -136,6 +142,8 @@ class FrankenPHPPlanTests(unittest.TestCase):
         download = download_arguments("/test/spc", package)
         self.assertIn("--for-packages=frankenphp,brotli,watcher,ext-curl,ext-xdebug", download)
         self.assertIn("--source-only", download)
+        # FrankenPHP compiles the PHP source its branch planned.
+        self.assertIn("--custom-url=php-src:https://www.php.net/distributions/php.tar.xz", download)
         self.assertEqual(
             go_download_arguments("/test/spc"),
             ["/test/spc", "download", "go-xcaddy", "--binary-only", "--no-alt", "--retry=2"],
