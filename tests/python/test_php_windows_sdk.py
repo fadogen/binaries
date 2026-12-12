@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
-from runtime_packages.php import extract_tarball, patch_simd_shims, windows_sdk_package
+from runtime_packages.php import extract_tarball, patch_simd_shims, unpack_windows_deps, windows_sdk_package
 from runtime_packages.sources import (
     windows_deps_packages,
     windows_deps_series,
@@ -26,15 +26,24 @@ RELEASES = {
     }
 }
 TARGET = {"os": "windows", "arch": "arm64", "runner": "windows-11-arm", "engine": "sdk"}
+SERIES = "ICU-77.1-1-vs17-arm64.zip\r\nzlib-1.3.1-vs17-arm64.zip\r\n"
 
 
 class Cache:
     def __init__(self):
         self.urls = []
+        self.directory = tempfile.TemporaryDirectory()
+        self.series = Path(self.directory.name) / "series.txt"
+        self.series.write_text(SERIES)
 
     def source(self, url):
         self.urls.append(url)
         return {"url": url, "sha256": "c" * 64}
+
+    def content(self, source):
+        if not source["url"].endswith("-stable.txt"):
+            raise AssertionError("Only the dependency series is read at plan time")
+        return self.series
 
 
 class WindowsSdkTests(unittest.TestCase):
@@ -87,7 +96,21 @@ class WindowsSdkTests(unittest.TestCase):
         )
         self.assertEqual((package["redis"], package["xdebug"]), ("6.3.0", "3.5.3"))
         names = [row["name"] for row in package["components"]]
-        self.assertEqual(names, ["php-src", "php-sdk", "deps-series", "pecl-redis", "pecl-xdebug"])
+        self.assertEqual(
+            names,
+            [
+                "php-src",
+                "php-sdk",
+                "deps-series",
+                "dep-ICU-77.1-1-vs17-arm64.zip",
+                "dep-zlib-1.3.1-vs17-arm64.zip",
+                "pecl-redis",
+                "pecl-xdebug",
+            ],
+        )
+        self.assertIn(
+            "https://downloads.php.net/~windows/php-sdk/deps/vs17/arm64/zlib-1.3.1-vs17-arm64.zip", cache.urls
+        )
         self.assertIn("https://pecl.php.net/get/redis-6.3.0.tgz", cache.urls)
         self.assertIn(
             "https://github.com/php/php-sdk-binary-tools/archive/refs/tags/php-sdk-2.9.0.zip", cache.urls
@@ -140,3 +163,14 @@ class WindowsSdkTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WindowsDepsTests(unittest.TestCase):
+    def test_the_build_unpacks_only_the_zips_the_plan_pinned(self):
+        package = TARGET | windows_sdk_package(RELEASES, "8.5", TARGET, "php-sdk-2.9.0", {}, {}, Cache())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            series = root / "series.txt"
+            series.write_text("zlib-1.3.1-vs17-arm64.zip\nzlib-1.3.2-vs17-arm64.zip\n")
+            with self.assertRaises(ValueError):
+                unpack_windows_deps(package, {"deps-series": series}, root / "deps")

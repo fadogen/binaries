@@ -503,7 +503,9 @@ def windows_sdk_package(windows, major, target, sdk_release, pecl, incompatible,
         raise ValueError("Invalid PHP SDK release in php.json")
     extensions = {name: release for name, release in pecl.items() if incompatible.get(name) != release}
     sdk_url = f"https://github.com/php/php-sdk-binary-tools/archive/refs/tags/{sdk_release}.zip"
-    series = windows_deps_series(major, abi, target["arch"])
+    series = cache.source(windows_deps_series(major, abi, target["arch"]))
+    # Each library ZIP is pinned here, so a ZIP replaced under its name changes the fingerprint.
+    deps = windows_deps_packages(cache.content(series).read_text(), abi, target["arch"])
     return {
         "engine": "sdk",
         "version": php["version"],
@@ -515,7 +517,8 @@ def windows_sdk_package(windows, major, target, sdk_release, pecl, incompatible,
         "components": [
             windows_php_source_archive(windows, major),
             {"name": "php-sdk", "version": sdk_release, **cache.source(sdk_url)},
-            {"name": "deps-series", "version": f"{major}-{abi}-{target['arch']}", **cache.source(series)},
+            {"name": "deps-series", "version": f"{major}-{abi}-{target['arch']}", **series},
+            *({"name": f"dep-{name}", "version": name, **cache.source(url)} for name, url in deps.items()),
             *(
                 {
                     "name": f"pecl-{name}",
@@ -1720,23 +1723,19 @@ def extract_tarball(path, root, name):
         return Path(shutil.move(directories[0], root / name))
 
 
-def fetch_windows_deps(series, abi, arch, deps, cache):
-    """Unpack each ZIP a dependency series lists into `deps`, and return their checksums.
+def unpack_windows_deps(package, sources, deps):
+    """Unpack each library ZIP the plan pinned into `deps`, and return their checksums.
 
-    The series names each library by version, and windows.php.net never
-    replaces a published ZIP, so the series planned pins every one of them.
+    The plan lists every ZIP of the dependency series, so the series fetched
+    here must name the same ones.
     """
-    downloaded = {}
-    cache = Path(cache) / "windows-deps"
-    cache.mkdir(parents=True, exist_ok=True)
-    for name, url in windows_deps_packages(series, abi, arch).items():
-        path = cache / name
-        if not path.is_file():
-            with urlopen(request(url), timeout=300) as response, path.open("wb") as destination:
-                shutil.copyfileobj(response, destination)
-        downloaded[name] = file_digest(path)
-        extract_windows_zip(path, deps)
-    return downloaded
+    listed = windows_deps_packages(sources["deps-series"].read_text(), package["abi"], package["arch"])
+    pinned = {item["version"]: item for item in package["components"] if item["name"].startswith("dep-")}
+    if set(listed) != set(pinned):
+        raise ValueError("The dependency series no longer lists the ZIPs the plan pinned")
+    for name in sorted(pinned):
+        extract_windows_zip(sources[f"dep-{name}"], deps)
+    return {name: pinned[name]["sha256"] for name in sorted(pinned)}
 
 
 def build_windows_sdk(package, workspace, output, cache):
@@ -1768,7 +1767,7 @@ def build_windows_sdk(package, workspace, output, cache):
     deps = work / "deps"
     deps.mkdir()
     arch = package["arch"]
-    dependencies = fetch_windows_deps(sources["deps-series"].read_text(), package["abi"], arch, deps, cache)
+    dependencies = unpack_windows_deps(package, sources, deps)
     objects = work / "obj"
     objects.mkdir()
     configure = [
@@ -1776,6 +1775,8 @@ def build_windows_sdk(package, workspace, output, cache):
         "--enable-snapshot-build",
         "--disable-debug-pack",
         "--without-analyzer",
+        # PHP 8.4 and older build COM support into php8.dll unless asked for its DLL.
+        "--enable-com-dotnet=shared",
         "--disable-zts",
         "--disable-test-ini",
         f"--enable-object-out-dir={objects}",
