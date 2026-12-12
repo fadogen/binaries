@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
 from runtime_packages.php import extract_tarball, patch_simd_shims, unpack_windows_deps, windows_sdk_package
+from runtime_packages.smoke import portable_machine, verify_windows_machines
 from runtime_packages.sources import (
     windows_deps_packages,
     windows_deps_series,
@@ -174,3 +175,32 @@ class WindowsDepsTests(unittest.TestCase):
             series.write_text("zlib-1.3.1-vs17-arm64.zip\nzlib-1.3.2-vs17-arm64.zip\n")
             with self.assertRaises(ValueError):
                 unpack_windows_deps(package, {"deps-series": series}, root / "deps")
+
+
+def portable_image(machine):
+    """The first bytes of a PE image for `machine`, with its header where e_lfanew points."""
+    header = bytearray(0x40)
+    header[:2] = b"MZ"
+    header[0x3C:0x40] = (0x40).to_bytes(4, "little")
+    return bytes(header) + b"PE\0\0" + machine.to_bytes(2, "little") + bytes(16)
+
+
+class WindowsMachineTests(unittest.TestCase):
+    def test_an_arm64_archive_refuses_an_x64_executable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "root"
+            evidence = Path(directory) / "evidence"
+            (root / "ext").mkdir(parents=True)
+            evidence.mkdir()
+            (root / "php.exe").write_bytes(portable_image(0xAA64))
+            (root / "ext/php_redis.dll").write_bytes(portable_image(0xAA64))
+            (root / "php.ini-production").write_bytes(b"; not an image")
+            verify_windows_machines(root, "arm64", evidence)
+            self.assertEqual(portable_machine(root / "php.ini-production"), None)
+            (root / "ext/php_xdebug.dll").write_bytes(portable_image(0x8664))
+            with self.assertRaises(RuntimeError):
+                verify_windows_machines(root, "arm64", evidence)
+            x64_root = root / "x64"
+            x64_root.mkdir()
+            (x64_root / "a.exe").write_bytes(portable_image(0x8664))
+            verify_windows_machines(x64_root, "x86_64", evidence)
